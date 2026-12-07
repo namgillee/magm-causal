@@ -1,0 +1,16 @@
+^\.git$
+^\.gitignore$
+^\.Rbuildignore$
+^.*\.Rproj$
+^\.Rproj\.user$
+^README\.md$
+^LICENSE$
+^docs$
+^notebooks$
+^plots$
+^export$
+^data$
+^\.DS_Store$
+^.*\.Rcheck$
+^.*\.tar\.gz$
+(^|/)\.gitkeep$

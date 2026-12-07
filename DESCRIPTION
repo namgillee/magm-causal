@@ -1,0 +1,11 @@
+Package: magm.causal
+Type: Package
+Title: Causal Structure Learning with Marginal Graphical Models
+Version: 0.1.0
+Authors@R: person("Namgil", "Lee", email = "namgil.lee@kangwon.ac.kr",
+    role = c("aut", "cre"))
+Description: Infrastructure for developing causal structure learning methods
+    based on marginal graphical models.
+License: Apache License (== 2.0)
+Encoding: UTF-8
+Depends: R (>= 4.1.0)

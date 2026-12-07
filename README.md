@@ -1,31 +1,42 @@
 # magm-causal
 
-A Python package for causal structure learning with marginal graphical models.
+An R package `magm.causal` for causal structure learning with marginal graphical
+models.
 
 ## Installation
 
-```sh
-poetry install
+Run the following in R with the repository directory as the working directory:
+
+```r
+# Install devtools once if needed.
+install.packages("devtools")
+
+devtools::install()
+library(magm.causal)
 ```
 
-## Usage
+## Development
 
-```python
-import magm_causal
+Run from the repository directory in R:
+
+```r
+# Load the working source without installing.
+devtools::load_all()
+
+# Build and check the package.
+devtools::check(manual = FALSE)
+
+# Create a source archive for distribution.
+devtools::build()
 ```
 
-## Layout
-
-- `magm_causal/`: package modules and `combine/` subpackage
-- `tests/`: tests
-- `docs/`: documentation
-- `notebooks/`: notebooks
-- `plots/`: generated figures
-- `export/`: exports
-
-The module layout, dependencies, and development settings follow `magm`.
-Modules are placeholders for the new implementation.
+- `DESCRIPTION`: package metadata and dependencies
+- `NAMESPACE`: exported functions and imports
+- `R/`: R source files
+- `man/`: R documentation
+- `tests/`: future tests
+- `docs/`, `notebooks/`, `plots/`, `export/`: development materials
 
 ## License
 
-Apache-2.0
+Copyright 2026 Namgil Lee @ Kangwon National University

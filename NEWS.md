@@ -1,5 +1,3 @@
-# Changelog
+# magm.causal 0.1.0
 
-## 0.1.0
-
-- Initial package skeleton based on magm.
+- Initialize a native R package skeleton.
