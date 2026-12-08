@@ -1,0 +1,1769 @@
+---
+title: "KNHANES 2019: 폐기능과 호흡기질환 관련 변수 탐색"
+author: "Namgil Lee"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 3
+    number_sections: true
+    code_folding: hide
+    self_contained: true
+    keep_md: false
+    mathjax: null
+    df_print: paged
+    md_extensions: "-tex_math_dollars"
+params:
+  project_root: null
+  results_dir: null
+knit: (function(inputFile, encoding) { rmarkdown::render(inputFile, encoding = encoding, output_dir = file.path(dirname(inputFile), "results"), intermediates_dir = tempdir()) })
+header-includes:
+  - |
+    <style>
+    body {font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif; line-height:1.7;}
+    .main-container {max-width:1250px;}
+    h1 {margin-top:48px;} h2 {margin-top:30px;}
+    .table-scroll {overflow-x:auto; max-height:620px; margin-bottom:20px;}
+    table {font-size:13px;} th {position:sticky; top:0; background:#f1f5f9;}
+    .note {padding:14px; border-left:4px solid #227c9d; background:#f0f8fb; margin:18px 0;}
+    </style>
+---
+
+
+# 목적과 문서 구성
+
+이 분석의 목적은 **폐기능·호흡기 증상·관련 의사진단과 다른 변수 사이의 관계를 이해**하고, 이후 graph structure를 추론할 때 필요한 자료의 특징을 정리하는 것입니다. 분류모델의 성능을 높이기 위해 변수를 골라내는 분석은 하지 않습니다.
+
+이 문서는 다음 순서로 진행합니다.
+
+1. 자료를 읽고 대상자 선택 기준과 변수 처리 방법을 설명합니다.
+2. 데이터의 행·변수 수, missing values, 변수 분포를 확인합니다.
+3. 폐 관련 변수와 다른 변수의 관계를 그림과 표로 살펴봅니다.
+4. 성별·강원도 여부 등을 기준으로 그룹 평균과 평균 차이를 비교합니다.
+5. graph structure 추론 전 주의할 점과 실행 환경을 기록합니다.
+
+그림과 표는 이 문서를 Knit할 때 실제 데이터에서 다시 계산합니다. 코드는 각 영역의 **Code** 버튼으로 볼 수 있습니다. 원자료와 실습용 `main.R`은 수정하지 않습니다.
+
+# 실행 준비
+
+## 필요한 패키지
+
+RStudio에서 이 파일을 열고 **Knit**을 누르면 됩니다. 패키지가 없다면 아래 명령을 R Console에서 한 번 실행합니다. 문서 실행 중에는 패키지를 자동 설치하지 않습니다.
+
+```r
+install.packages(c("rmarkdown", "knitr", "ggplot2", "survey", "dplyr", "tidyr", "purrr"),
+                 repos = "https://cloud.r-project.org")
+```
+
+또는 프로젝트 루트에서 아래처럼 실행할 수 있습니다.
+
+```r
+rmarkdown::render(
+  "notebooks/namgil/working/hn19/hn19_exploration.Rmd",
+  output_dir = "notebooks/namgil/working/hn19/results",
+  intermediates_dir = tempdir()
+)
+```
+
+## 설정과 결과 저장 위치
+
+완성된 HTML과 꼭 필요한 데이터·표만 `results/`에 저장합니다. 중간 그림은 HTML 안에 넣고, 개별 PNG·중간 CSV·R 스크립트를 만들지 않습니다. 아래 기준은 실행 전에 바꿀 수 있습니다. mean difference의 p-value를 보고 변환이나 변수를 선택하지 않습니다.
+
+
+```{r setup, include=FALSE}
+needed <- c("rmarkdown", "knitr", "ggplot2", "survey", "dplyr", "tidyr", "purrr", "rlang")
+missing_packages <- needed[!vapply(needed, requireNamespace, logical(1), quietly = TRUE)]
+if (length(missing_packages)) stop("먼저 설치하세요: ", paste(missing_packages, collapse = ", "))
+find_root <- function(start) {
+  p <- normalizePath(start, mustWork = TRUE)
+  repeat {
+    has_description <- file.exists(file.path(p, "DESCRIPTION"))
+    has_data <- file.exists(file.path(p, "data/khanes/hn19_all.csv"))
+    if (has_description && has_data) {
+      return(p)
+    }
+    parent <- dirname(p)
+    if (identical(parent, p)) stop("project_root에 magm-causal 폴더 경로를 지정하세요.")
+    p <- parent
+  }
+}
+document_dir <- dirname(normalizePath(knitr::current_input(dir = TRUE), mustWork = TRUE))
+project_root <- if (is.null(params$project_root)) {
+  find_root(document_dir)
+} else {
+  normalizePath(params$project_root, mustWork = TRUE)
+}
+results_dir <- if (is.null(params$results_dir)) {
+  file.path(
+    document_dir,
+    "results"
+  )
+} else {
+  params$results_dir
+}
+dir.create(results_dir, recursive = TRUE, showWarnings = FALSE)
+results_dir <- normalizePath(results_dir, mustWork = TRUE)
+figure_dir <- tempfile("hn19-figures-")
+dir.create(figure_dir)
+knitr::opts_chunk$set(
+  echo = TRUE, warning = FALSE, message = FALSE, cache = FALSE,
+  fig.path = paste0(figure_dir, "/"), fig.width = 10, fig.height = 7, out.width = "100%",
+  dev = "png", dpi = 120, fig.retina = 1
+)
+min_pair_n <- 30L
+min_group_n <- 10L
+skew_threshold <- 1
+skew_min_group_n <- 20L
+min_skew_improvement <- .20
+group_vars <- c("sex", "gangwon", "town_t", "sm_presnt", "pa_aerobic", "edu", "ho_incm")
+primary_groups <- c("sex", "gangwon")
+continuous_outcomes <- c(
+  "HE_fvc", "HE_fvcp", "HE_fev1", "HE_fev1p", "HE_fev1fvc", "HE_fev6",
+  "HE_fef25_75", "HE_pef"
+)
+binary_outcomes <- c("HE_cough1", "HE_sput1", "DJ2_dg", "DJ4_dg", "DJ8_dg", "DJ6_dg")
+# 표와 경고는 한 저장소에 모읍니다. 외부 전역 변수에 <<-로 쓰지 않습니다.
+tables <- new.env(parent = emptyenv())
+notice_store <- new.env(parent = emptyenv())
+notice_store$messages <- list()
+.data <- rlang::.data
+store_table <- function(x, name) {
+  assign(sub("[.]csv$", "", name), x, envir = tables)
+}
+with_notice <- function(expr, context) {
+  withCallingHandlers(expr, warning = function(w) {
+    notice_store$messages <- dplyr::bind_rows(
+      notice_store$messages,
+      data.frame(context = context, message = conditionMessage(w))
+    )
+    invokeRestart("muffleWarning")
+  })
+}
+show_table <- function(x, caption = NULL, digits = 3, max_rows = 80) {
+  for (column in intersect(c("p", "p_BH"), names(x))) {
+    if (is.numeric(x[[column]])) {
+      x[[column]] <- ifelse(is.na(x[[column]]), "NA",
+        format.pval(x[[column]], digits = 3, eps = .001)
+      )
+    }
+  }
+  cat('<div class="table-scroll">')
+  print(knitr::kable(utils::head(x, max_rows),
+    format = "html", row.names = FALSE,
+    digits = digits, caption = caption, escape = TRUE
+  ))
+  cat("</div>")
+  if (nrow(x) > max_rows) {
+    note <- paste0(
+      "<p>전체 %d행 중 처음 %d행입니다. ",
+      "전체 표는 analysis_results.rds에 저장했습니다.</p>"
+    )
+    cat(sprintf(note, nrow(x), max_rows))
+  }
+}
+base_theme <- ggplot2::theme_minimal(base_size = 11) +
+  ggplot2::theme(legend.position = "bottom", plot.margin = ggplot2::margin(12, 18, 12, 18))
+old_options <- options(survey.lonely.psu = "adjust", survey.adjust.domain.lonely = TRUE)
+```
+
+
+# 데이터 선택과 전처리
+
+## 입력 자료와 변수 정의
+
+입력은 `hn19_all.csv`와 변수 설명 목록 `hn19_selected_columns.csv`입니다. 2021년 실습 변수명을 추측해서 바꾸지 않고, **2019년 목록에 적힌 이름**으로 대응합니다. 제공 목록의 GOLD 변수는 `GOLD_stage`이며, 이 문서에서 계산합니다.
+
+아래 공통 함수는 GOLD 계산, 결측 코드 해석, 관계 통계 계산에 사용합니다. 별도 R 파일을 불러오지 않습니다.
+
+
+```{r helpers}
+# 경계값을 그대로 적용합니다. PRISm은 GOLD 0~4의 순서척도 안에 넣지 않습니다.
+gold_stage <- function(a, b) {
+  stopifnot(length(a) == length(b))
+  out <- rep(NA_character_, length(a))
+  ok <- is.finite(a) & is.finite(b) & a > 0 & a <= 1 & b > 0
+  out[ok & a >= .7 & b >= 80] <- "GOLD0"
+  out[ok & a >= .7 & b < 80] <- "PRISm"
+  out[ok & a < .7 & b >= 80] <- "GOLD1"
+  out[ok & a < .7 & b >= 50 & b < 80] <- "GOLD2"
+  out[ok & a < .7 & b >= 30 & b < 50] <- "GOLD3"
+  out[ok & a < .7 & b < 30] <- "GOLD4"
+  factor(out, levels = c("GOLD0", "PRISm", paste0("GOLD", 1:4)))
+}
+# 결측 이유를 분리합니다. unknown/unlisted를 not_applicable과 혼동하지 않습니다.
+parse_missing_codes <- function(s) {
+  if (is.na(s) || !nzchar(s)) {
+    return(numeric())
+  }
+  z <- suppressWarnings(as.numeric(strsplit(s, "[,;/ ]+")[[1]]))
+  if (anyNA(z)) stop("해석하지 못한 코드: ", s)
+  z
+}
+code_levels <- function(info) {
+  if (info$변수명 == "cfam") {
+    return(1:6)
+  }
+  parts <- trimws(strsplit(ifelse(is.na(info$코드), "", info$코드), ",")[[1]])
+  z <- suppressWarnings(as.numeric(sub("^([0-9]+) .*", "\\1", parts)))
+  sort(unique(z[is.finite(z)]))
+}
+# Cramer's V: 원 통계량과 작은 표본/다수준 편향을 보정한 값을 모두 제공합니다.
+# level이 관측되지 않은 행/열은 통계량 계산에서만 비웁니다. 데이터 수준은 보존합니다.
+cramer_stats <- function(x, y) {
+  tab <- table(x, y)
+  tab <- tab[rowSums(tab) > 0, colSums(tab) > 0, drop = FALSE]
+  n <- sum(tab)
+  nr <- nrow(tab)
+  nc <- ncol(tab)
+  if (n <= 1 || min(nr, nc) < 2) {
+    return(c(V = NA, V_corrected = NA, sparse_expected_pct = NA))
+  }
+  expected <- outer(rowSums(tab), colSums(tab)) / n
+  chi <- sum((tab - expected)^2 / expected)
+  phi <- chi / n
+  adjusted <- max(0, phi - (nr - 1) * (nc - 1) / (n - 1))
+  denom <- min(nr - (nr - 1)^2 / (n - 1), nc - (nc - 1)^2 / (n - 1)) - 1
+  c(
+    V = sqrt(phi / min(nr - 1, nc - 1)),
+    V_corrected = if (denom > 0) sqrt(adjusted / denom) else NA_real_,
+    sparse_expected_pct = mean(expected < 5) * 100
+  )
+}
+eta_squared <- function(numeric_x, group) {
+  if (length(unique(group)) < 2 || length(unique(numeric_x)) < 2) {
+    return(NA_real_)
+  }
+  grand <- mean(numeric_x)
+  sums <- tapply(numeric_x, group, sum)
+  counts <- table(group)
+  means <- sums / counts
+  ssb <- sum(counts[counts > 0] * (means[counts > 0] - grand)^2)
+  ssb / sum((numeric_x - grand)^2)
+}
+# 변수의 관측값만 사용하는 요약이며 NA를 0으로 바꾸지 않습니다.
+numeric_summary <- function(x) {
+  ok <- x[is.finite(x)]
+  q <- if (length(ok)) quantile(ok, c(0, .25, .5, .75, 1), names = FALSE) else rep(NA_real_, 5)
+  data.frame(
+    n_observed = length(ok), n_missing = sum(is.na(x)),
+    min = q[1], Q1 = q[2], median = q[3], Q3 = q[4], max = q[5],
+    mean = if (length(ok)) mean(ok) else NA_real_,
+    sd = if (length(ok) > 1) sd(ok) else NA_real_
+  )
+}
+
+# 2019 시도 코드: 10=강원. 결측·정의 밖 코드는 비강원으로 채우지 않습니다.
+gangwon_from_region <- function(region, valid_codes = 1:17) {
+  r <- suppressWarnings(as.numeric(as.character(region)))
+  value <- rep(NA_character_, length(r))
+  ok <- !is.na(r) & r %in% valid_codes
+  value[ok] <- ifelse(r[ok] == 10, "Gangwon", "Non-Gangwon")
+  factor(value, levels = c("Non-Gangwon", "Gangwon"))
+}
+```
+
+
+## 값 정리와 새 변수
+
+- ID와 조사구 코드는 문자열로 보존합니다.
+- 비해당, 모름·무응답, 빈칸을 구분해 기록합니다. 이 값들은 분석 값에서 NA로 두지만 원값과 이유를 따로 보존합니다.
+- 범주형과 순서형은 factor로 저장합니다. 1·2·3 같은 코드의 간격이 같다고 가정하지 않습니다.
+- `HE_COPD=9`는 제공 설명에 정의가 없어 따로 표시합니다. 임의로 질환 없음으로 바꾸지 않습니다.
+- `gangwon`은 2019년 `region=10`에서 계산합니다. 원래 `region`도 남깁니다.
+- Imputation과 전체 complete-case 제한을 하지 않습니다. 질문 분기에 따라 비해당인 사람을 모두 제외하지 않습니다.
+- 물리적으로 불가능한 폐기능 값은 분석 값에서 NA로 표시하고 원값을 남깁니다. 그 밖의 큰 값·작은 값은 자동 삭제하지 않습니다.
+
+
+```{r preprocess}
+raw_path <- file.path(project_root, "data/khanes/hn19_all.csv")
+meta_path <- file.path(project_root, "data/khanes/hn19_selected_columns.csv")
+variable_metadata <- read.csv(meta_path,
+  fileEncoding = "UTF-8-BOM", check.names = FALSE,
+  colClasses = "character", na.strings = ""
+)
+raw_data <- read.csv(raw_path,
+  fileEncoding = "UTF-8-BOM", check.names = FALSE,
+  colClasses = "character", na.strings = c("", "NA")
+)
+stopifnot(
+  !anyDuplicated(raw_data$ID), !anyNA(raw_data$ID), !anyDuplicated(variable_metadata$변수명),
+  all(raw_data$year == "2019")
+)
+derived <- c("GOLD_stage", "GOLD0_stage")
+missing <- setdiff(variable_metadata$변수명, c(names(raw_data), derived))
+if (length(missing)) stop("원자료에 없는 변수: ", paste(missing, collapse = ", "))
+variable_metadata$비해당코드[is.na(variable_metadata$비해당코드)] <- ""
+variable_metadata$모름무응답코드[is.na(variable_metadata$모름무응답코드)] <- ""
+raw_dimensions <- c(nrow(raw_data), ncol(raw_data))
+selected <- intersect(variable_metadata$변수명, names(raw_data))
+selected_data <- dplyr::select(raw_data, dplyr::all_of(selected))
+# 값과 결측 이유를 별도의 ID 정렬 데이터로 보존합니다.
+reason <- data.frame(ID = raw_data$ID, stringsAsFactors = FALSE)
+unlisted <- list()
+for (v in selected) {
+  info <- variable_metadata[match(v, variable_metadata$변수명), ]
+  status <- ifelse(is.na(selected_data[[v]]), "blank", "observed")
+  if (v %in% c("ID", "psu")) {
+    if (v != "ID") reason[[v]] <- status
+    next
+  }
+  x <- suppressWarnings(as.numeric(selected_data[[v]]))
+  if (any(!is.na(selected_data[[v]]) & is.na(x))) stop("비수치 응답 발견: ", v)
+  status[x %in% parse_missing_codes(info$비해당코드)] <- "not_applicable"
+  status[x %in% parse_missing_codes(info$모름무응답코드)] <- "unknown_or_nonresponse"
+  # 제공 목록에는 HE_COPD=9가 빠져 있습니다. 임상적 의미는 추정하지 않습니다.
+  if (v == "HE_COPD") status[x %in% 9] <- "unlisted_code"
+  if (info$자료형 %in% c("이분형", "명목형", "순서형") && v != "kstrata") {
+    levels <- code_levels(info)
+    if (!length(levels)) stop("범주 정의를 확인하세요: ", v)
+    status[status == "observed" & !x %in% levels] <- "unlisted_code"
+    bad <- status == "unlisted_code"
+    if (any(bad)) {
+      unlisted[[v]] <- purrr::map(sort(unique(x[bad])), function(code) {
+        data.frame(
+          variable = v, code = code, n_all = sum(bad & x == code, na.rm = TRUE),
+          n_valid_pft = sum(bad & x == code & raw_data$HE_COPD %in% c("1", "2", "3"),
+            na.rm = TRUE
+          )
+        )
+      }) |>
+        dplyr::bind_rows()
+    }
+    x[status != "observed"] <- NA_real_
+    # 순서형도 등간격을 강제하지 않는 factor로 저장하며 순서 정보는 metadata에 남깁니다.
+    selected_data[[v]] <- factor(x, levels = levels)
+  } else {
+    status[status == "observed" & !is.finite(x)] <- "invalid_nonfinite"
+    x[status != "observed"] <- NA_real_
+    selected_data[[v]] <- x
+  }
+  reason[[v]] <- status
+}
+# 불가능한 폐기능 값은 분석 값에서만 NA로 두고 원값은 raw_selected에 보존합니다.
+for (v in c("HE_fev1fvc", "HE_fev1p")) {
+  values <- selected_data[[v]]
+  invalid_ratio <- v == "HE_fev1fvc" & values > 1
+  bad <- !is.na(values) & (values <= 0 | invalid_ratio)
+  reason[[v]][bad] <- "invalid_range"
+  selected_data[[v]][bad] <- NA_real_
+}
+selected_data$GOLD_stage <- gold_stage(selected_data$HE_fev1fvc, selected_data$HE_fev1p)
+reason$GOLD_stage <- ifelse(is.na(selected_data$GOLD_stage), "missing_source_for_derivation",
+  "observed"
+)
+# 원자료/선택 목록을 바꾸지 않고 정제 데이터에 지역 파생변수를 추가합니다.
+selected_data$gangwon <- gangwon_from_region(selected_data$region)
+reason$gangwon <- ifelse(is.na(selected_data$gangwon), "missing_source_for_derivation", "observed")
+new_meta <- variable_metadata[1, , drop = FALSE]
+new_meta[, ] <- NA_character_
+new_meta$순서 <- as.character(max(as.numeric(variable_metadata$순서), na.rm = TRUE) + 1)
+new_meta$변수명 <- "gangwon"
+new_meta$설명 <- "강원도 거주 여부 (2019 region=10)"
+new_meta$영역 <- "인구·사회경제"
+new_meta$역할 <- "지역 파생변수"
+new_meta$자료형 <- "이분형"
+new_meta$코드 <- "Non-Gangwon 비강원도, Gangwon 강원도"
+new_meta$비해당코드 <- ""
+new_meta$모름무응답코드 <- ""
+new_meta$비고 <- "2019 region에서 계산. 공장·광산·산업단지 주변 노출을 의미하지 않음"
+variable_metadata <- rbind(variable_metadata, new_meta)
+# 이분형 분류 타깃은 만들지 않습니다. 모든 폐기능/질환 변수와 GOLD 6범주를 유지합니다.
+adult <- !is.na(selected_data$age) & selected_data$age >= 40
+measured <- !is.na(selected_data$HE_fev1fvc) & !is.na(selected_data$HE_fev1p)
+valid_pft <- raw_data$HE_COPD %in% c("1", "2", "3")
+valid_design <- !is.na(selected_data$wt_pft) & selected_data$wt_pft > 0 &
+  !is.na(selected_data$psu) & !is.na(selected_data$kstrata)
+# 주 탐색 코호트는 유효 판정의 40세 이상 대상자. GOLD·다른 설명변수·가중치 결측으로 추가 삭제하지 않습니다.
+primary <- adult & valid_pft
+cohort <- dplyr::filter(selected_data, primary)
+cohort_reasons <- dplyr::filter(reason, primary)
+# 영양은 보존 자료에 남기되, 현재 요청에 따라 탐색 관계/그림에서만 제외합니다.
+variable_metadata$scope <- ifelse(variable_metadata$영역 == "영양", "nutrition_not_used_currently",
+  ifelse(variable_metadata$영역 == "식별·설계", "identifier_or_survey_design", "explore")
+)
+variable_metadata$variable <- ifelse(variable_metadata$변수명 == "GOLD0_stage", "GOLD_stage",
+  variable_metadata$변수명
+)
+variables <- variable_metadata$variable[variable_metadata$scope == "explore"]
+pulmonary <- variable_metadata$variable[variable_metadata$영역 %in% c("폐활량", "호흡기 증상")]
+# 폐 관련 의사진단도 증상·폐활량과 구별하여 포함합니다.
+pulmonary <- unique(c(pulmonary, intersect(c("DJ2_dg", "DJ4_dg", "DJ8_dg", "DJ6_dg"), variables)))
+other <- setdiff(variables, pulmonary)
+stopifnot(
+  all(variables %in% names(cohort)), all(pulmonary %in% variables),
+  !anyDuplicated(cohort$ID)
+)
+store_table(
+  data.frame(
+    scope = c(
+      "raw_all", "age_40_plus", "spirometry_measured_all_ages",
+      "spirometry_measured_age_40_plus", "valid_interpretation_age_40_plus", "primary_with_design"
+    ),
+    n = c(
+      nrow(selected_data), sum(adult), sum(measured), sum(adult & measured), sum(primary),
+      sum(primary & valid_design)
+    )
+  ),
+  "cohort_scopes.csv"
+)
+store_table(data.frame(
+  ID = raw_data$ID, gangwon = selected_data$gangwon, age_40_plus = adult,
+  spirometry_measured = measured,
+  valid_HE_COPD = valid_pft, primary_cohort = primary, valid_PFT_design = valid_design
+), "cohort_membership.csv")
+store_table(data.frame(
+  requested = variable_metadata$변수명, analysis_name = variable_metadata$variable,
+  source = ifelse(variable_metadata$변수명 == "gangwon", "derived_from_region_2019_code10",
+    ifelse(variable_metadata$변수명 %in% derived, "derived_from_fev1fvc_fev1p", "exact_2019_column")
+  )
+), "variable_mapping.csv")
+store_table(variable_metadata, "variable_roles.csv")
+# 전국/지역 표본 크기와 조사구 수를 함께 보고합니다.
+geo_summary <- purrr::map(c("all", "primary"), function(scope) {
+  ix <- if (scope == "all") rep(TRUE, nrow(selected_data)) else primary
+  purrr::map(levels(selected_data$gangwon), function(g) {
+    select <- ix & !is.na(selected_data$gangwon) & selected_data$gangwon == g
+    data.frame(
+      scope = scope, gangwon = g, n = sum(select),
+      n_psu = length(unique(selected_data$psu[select & !is.na(selected_data$psu)]))
+    )
+  }) |>
+    dplyr::bind_rows()
+}) |>
+  dplyr::bind_rows()
+store_table(geo_summary, "gangwon_summary.csv")
+store_table(
+  as.data.frame(table(gangwon = cohort$gangwon, town_t = cohort$town_t, useNA = "ifany")),
+  "gangwon_by_town_type.csv"
+)
+
+if (length(unlisted)) store_table(dplyr::bind_rows(unlisted), "unlisted_code_audit.csv")
+# 비해당·무응답·빈칸을 합치기 전의 결측 이유를 보존합니다.
+statuses <- c(
+  "observed", "blank", "not_applicable", "unknown_or_nonresponse", "unlisted_code",
+  "invalid_nonfinite", "invalid_range", "missing_source_for_derivation"
+)
+audit <- function(rr, label) {
+  purrr::map(setdiff(names(rr), "ID"), function(v) {
+    prepared_data <- table(factor(rr[[v]], levels = statuses))
+    data.frame(
+      scope = label, variable = v, reason = statuses, n = as.integer(prepared_data),
+      pct = as.integer(prepared_data) / nrow(rr) * 100
+    )
+  }) |>
+    dplyr::bind_rows()
+}
+store_table(rbind(audit(reason, "all"), audit(cohort_reasons, "primary")), "missing_reasons.csv")
+missingness <- purrr::map(variables, function(v) {
+  data.frame(
+    variable = v, observed_n = sum(!is.na(cohort[[v]])), missing_n = sum(is.na(cohort[[v]])),
+    missing_pct = mean(is.na(cohort[[v]])) * 100,
+    distinct_observed = length(unique(na.omit(cohort[[v]])))
+  )
+}) |>
+  dplyr::bind_rows()
+store_table(missingness, "missingness_primary.csv")
+# 완전사례 수는 진단용으로만 계산하며 대상자를 삭제하지 않습니다.
+store_table(data.frame(
+  scope = c("primary", "all_exploration_variables_complete_diagnostic_only"),
+  n = c(nrow(cohort), sum(complete.cases(cohort[variables])))
+), "complete_case_diagnostic.csv")
+store_table(data.frame(
+  variable = c("HE_fev1fvc", "HE_fev1p", "GOLD_stage"),
+  note = c(
+    "ratio_in_0_to_1_no_percent_conversion", "percent_predicted_no_divide_by_100",
+    "six_nominal_categories_PRISm_not_ordinal"
+  )
+), "unit_decisions.csv")
+# 알려진 파생 정의·공유 측정을 기록해 향후 그래프 해석 시 참조합니다.
+relations <- data.frame(
+  variable = c(
+    "GOLD_stage", "GOLD_stage", "HE_fev1fvc", "HE_fev1fvc",
+    "HE_fev1p", "HE_fvcp", "HE_BMI", "HE_COPD", "sm_presnt", "dr_month", "pa_aerobic"
+  ),
+  related_to = c(
+    "HE_fev1fvc", "HE_fev1p", "HE_fev1", "HE_fvc", "HE_fev1", "HE_fvc",
+    "HE_ht", "spirometry", "smoking_questions", "alcohol_questions", "activity_questions"
+  ),
+  relation = c(
+    "exact_derived_threshold", "exact_derived_threshold", "ratio_component", "ratio_component",
+    "predicted_normalization", "predicted_normalization",
+    "derived_measure_involving_height_and_weight",
+    "same_exam_interpretation_definition_needs_confirmation",
+    "survey_summary_definition_needs_confirmation",
+    "survey_summary_definition_needs_confirmation", "survey_summary_definition_needs_confirmation"
+  ),
+  action = "retain_and_flag_do_not_interpret_as_independent_causal_evidence"
+)
+# 정상예측치 보정식은 나이/성별/신장을 포함할 수 있어 공식 정의 확인 전까지 주석을 붙입니다.
+normalization_links <- expand.grid(
+  variable = c("HE_fev1p", "HE_fvcp"),
+  related_to = c("age", "sex", "HE_ht"), stringsAsFactors = FALSE
+)
+normalization_links$relation <- "possible_reference_equation_component_confirm_official_formula"
+normalization_links$action <- "retain_and_flag_do_not_interpret_as_independent_causal_evidence"
+relations <- rbind(
+  relations, normalization_links,
+  data.frame(
+    variable = "gangwon", related_to = "region",
+    relation = "exact_derived_region_2019_code10",
+    action = "retain_and_flag_do_not_interpret_as_independent_causal_evidence"
+  )
+)
+store_table(relations, "known_measurement_relationships.csv")
+analysis_data <- list(
+  cohort = cohort, all_selected = selected_data, raw_selected = raw_data[selected],
+  missing_reasons = reason, cohort_missing_reasons = cohort_reasons,
+  metadata = variable_metadata, variables = variables, pulmonary = pulmonary, other = other,
+  primary_index = primary, adult_index = adult, measured_index = measured,
+  design_index = valid_design,
+  known_measurement_relationships = relations
+)
+store_table(
+  data.frame(file = basename(c(raw_path, meta_path)), md5 = unname(tools::md5sum(c(
+    raw_path,
+    meta_path
+  )))),
+  "input_checksums.csv"
+)
+```
+
+
+## 대상자 선택 기준과 제외 이유
+
+현재 주 분석 대상은 **40세 이상이며 `HE_COPD`가 1·2·3인 사람**입니다.
+
+1. **40세 이상**: 현재 자료의 폐기능 측정값은 이 연령대에 있습니다. 측정 대상과 맞추기 위한 기준이며, 실습 코드의 19~64세 제한을 가져온 것이 아닙니다. 80은 80세 이상을 묶은 값이므로 최고 연령대 해석에 주의합니다.
+2. **`HE_COPD`가 1·2·3**: 검사 해석값이 제공된 사람의 폐기능 관계를 살피기 위한 기준입니다. 값이 없는 사람과 9 등 정의가 확인되지 않은 값은 주 분석에서 제외합니다. 9의 공식 의미와 품질관리 기준은 추가 확인이 필요합니다.
+3. **추가 complete-case 제외 없음**: 다른 변수나 GOLD 계산 입력이 없다는 이유로 사람을 더 제외하지 않습니다. 표와 변수쌍마다 실제 관측된 사람을 사용합니다.
+4. **평균 차이 분석의 관측 범위**: 해당 그룹·결과가 관측되고 `wt_pft`, `psu`, `kstrata`를 사용할 수 있는 사람으로 계산합니다. 이 범위는 주 데이터 삭제가 아니라 해당 계산에만 적용합니다.
+
+고혈압·당뇨병·이상지질혈증이 있다는 이유로 제외하지 않습니다. 식품섭취량이나 인슐린저항성에 따른 실습용 제외 기준도 적용하지 않습니다.
+
+
+```{r sample-counts, results="asis"}
+prepared_data <- analysis_data
+analysis_sample <- prepared_data$cohort
+exploration_vars <- prepared_data$variables
+numeric_vars <- exploration_vars[vapply(analysis_sample[exploration_vars], is.numeric, logical(1))]
+categorical_vars <- exploration_vars[vapply(
+  analysis_sample[exploration_vars], is.factor,
+  logical(1)
+)]
+numeric_long <- analysis_sample |>
+  dplyr::select(dplyr::all_of(c("ID", "GOLD_stage", numeric_vars))) |>
+  tidyr::pivot_longer(
+    cols = dplyr::all_of(numeric_vars),
+    names_to = "variable", values_to = "value"
+  )
+# 이 함수는 각 그룹의 분포 요약만 담당합니다. 표본을 삭제하지 않습니다.
+summarize_numeric_groups <- function(data, grouping) {
+  data |>
+    dplyr::group_by(dplyr::across(dplyr::all_of(grouping))) |>
+    dplyr::group_modify(function(group_data, ...) numeric_summary(group_data$value)) |>
+    dplyr::ungroup() |>
+    as.data.frame()
+}
+# 표에서 그룹을 선택하는 방법을 한곳에 둡니다.
+comparison_rows <- function(data, selected_group, selected_scale = "original", kind = NULL) {
+  result <- data |>
+    dplyr::filter(
+      .data$group_variable == selected_group,
+      .data$scale == selected_scale
+    )
+  if (!is.null(kind)) result <- dplyr::filter(result, .data$outcome_kind == kind)
+  result
+}
+flow <- data.frame(
+  step = c("원자료", "40세 이상", "HE_COPD=1/2/3", "다른 변수 결측에 따른 추가 제외"),
+  before = c(nrow(raw_data), nrow(raw_data), sum(prepared_data$adult_index), nrow(analysis_sample)),
+  excluded = c(
+    0, sum(!prepared_data$adult_index),
+    sum(prepared_data$adult_index & !prepared_data$primary_index), 0
+  ),
+  remaining = c(
+    nrow(raw_data), sum(prepared_data$adult_index), nrow(analysis_sample),
+    nrow(analysis_sample)
+  ),
+  reason = c(
+    "모든 응답자에서 시작", "폐기능 측정 대상 연령에 맞춤",
+    "폐기능 검사 해석값이 있는 대상의 관계를 확인", "전체 complete-case 제한을 하지 않음"
+  )
+)
+dimensions <- data.frame(
+  data = c("원자료", "목록에 있는 원변수 선택", "GOLD와 gangwon 추가 후 전체 자료", "주 분석 대상", "관계 탐색용 변수"),
+  rows = c(
+    raw_dimensions[1], nrow(prepared_data$raw_selected),
+    nrow(prepared_data$all_selected), nrow(analysis_sample), nrow(analysis_sample)
+  ),
+  columns = c(
+    raw_dimensions[2], ncol(prepared_data$raw_selected),
+    ncol(prepared_data$all_selected), ncol(analysis_sample), length(exploration_vars)
+  ),
+  note = c(
+    "전체 파일", "목록의 원변수만 선택. 아직 파생변수 없음", "두 파생변수 포함",
+    "ID·설계·영양 변수도 보존", "영양 8개와 ID·설계 4개는 관계 탐색에서 제외"
+  )
+)
+store_table(flow, "sample_flow.csv")
+store_table(dimensions, "data_dimensions.csv")
+show_table(flow, "대상자 선택 단계")
+show_table(dimensions, "단계별 행·변수 수")
+show_table(tables$gangwon_summary, "강원도 여부별 사람 수와 조사구 수")
+```
+
+
+## 변수 선택 기준과 GOLD 계산
+
+원자료의 `r raw_dimensions[2]`개 변수 중 제공된 목록에 있는 원변수 `r ncol(prepared_data$raw_selected)`개를 선택했습니다. 나머지 `r raw_dimensions[2] - ncol(prepared_data$raw_selected)`개는 이번에 사용할 변수 목록에 없어서 탐색 대상에 넣지 않았으며, 원자료 CSV에 그대로 있습니다. 여기에 GOLD와 강원도 여부를 추가했습니다.
+
+관계 탐색에서는 폐기능·호흡기 증상·관련 의사진단을 모두 남깁니다. 결측이 많거나 상관이 크다는 이유로 제거하지 않습니다. 현재 사용하지 않는 **영양 변수 8개**와 관계 분석의 대상이 아닌 **ID·표본설계 변수 4개**는 탐색 변수 목록에서만 제외합니다. 보존 데이터에는 남아 있습니다.
+
+`GOLD_stage`는 아래 규칙으로 계산합니다. `a=HE_fev1fvc`는 0~1 비율, `b=HE_fev1p`는 정상예측치 대비 백분율이므로 `/100`으로 바꾸지 않습니다.
+
+| 범주 | 조건 |
+|---|---|
+| GOLD0 | a ≥ 0.7, b ≥ 80 |
+| PRISm | a ≥ 0.7, b < 80 |
+| GOLD1 | a < 0.7, b ≥ 80 |
+| GOLD2 | a < 0.7, 50 ≤ b < 80 |
+| GOLD3 | a < 0.7, 30 ≤ b < 50 |
+| GOLD4 | a < 0.7, b < 30 |
+
+PRISm을 GOLD0~4 사이의 숫자로 넣지 않습니다. GOLD와 HE_COPD는 범주별 비율로 보고, 코드 번호의 평균을 비교하지 않습니다.
+
+
+```{r variable-overview, results="asis"}
+show_table(prepared_data$metadata[c("variable", "설명", "영역", "자료형", "scope")], "전체 변수 목록",
+  max_rows = 150
+)
+gold_counts <- as.data.frame(table(GOLD_stage = analysis_sample$GOLD_stage, useNA = "ifany"))
+store_table(gold_counts, "gold_counts.csv")
+show_table(gold_counts, "GOLD 범주별 표본 수")
+p <- ggplot2::ggplot(analysis_sample, ggplot2::aes(HE_fev1fvc, HE_fev1p, colour = GOLD_stage)) +
+  ggplot2::geom_point(alpha = .4, size = .7, na.rm = TRUE) +
+  ggplot2::geom_vline(xintercept = .7, linetype = 2) +
+  ggplot2::geom_hline(yintercept = c(30, 50, 80), linetype = 2) +
+  ggplot2::labs(x = "FEV1/FVC", y = "FEV1 (% predicted)", title = "GOLD: derived categories") +
+  base_theme
+print(p)
+```
+
+
+# Missing values와 변수 분포
+
+## Missing values의 이유와 함께 관측되는 범위
+
+`not_applicable`은 비해당, `unknown_or_nonresponse`는 모름·무응답, `blank`는 원자료 빈칸입니다. 같은 NA라도 뜻이 다릅니다. 특히 현재흡연자 문항과 과거흡연자 문항은 서로 다른 사람에게 질문했을 수 있습니다. 공통 관측자가 없으면 상관이 0인 것이 아니라 **그 쌍의 관계를 현재 자료에서 계산할 수 없는 것**입니다.
+
+
+```{r missingness, results="asis", fig.height=9}
+mr <- tables$missing_reasons
+mr <- mr[mr$scope == "primary" & mr$variable %in% exploration_vars & mr$reason != "observed", ]
+show_table(tables$missingness_primary, "변수별 관측 인원과 missing values", max_rows = 100)
+for (page in split(exploration_vars, ceiling(seq_along(exploration_vars) / 30))) {
+  q <- mr[mr$variable %in% page, ]
+  q$variable <- factor(q$variable, levels = rev(page))
+  figure <- ggplot2::ggplot(q, ggplot2::aes(variable, pct, fill = reason)) +
+    ggplot2::geom_col() +
+    ggplot2::coord_flip() +
+    ggplot2::labs(x = NULL, y = "Percent of primary sample", title = "Missingness by reason") +
+    base_theme
+  print(figure)
+}
+mis <- is.na(analysis_sample[exploration_vars])
+key <- apply(mis, 1, function(x) paste0(as.integer(x), collapse = ""))
+pattern <- sort(table(key), decreasing = TRUE)
+patterns <- data.frame(n = as.integer(pattern), missing_variables = vapply(
+  names(pattern),
+  function(s) {
+    paste(exploration_vars[strsplit(s, "")[[1]] == "1"], collapse = "; ")
+  }, character(1)
+))
+store_table(patterns, "missingness_patterns.csv")
+show_table(patterns, "자주 나타나는 missing pattern", max_rows = 15)
+```
+
+
+## 연속형 변수의 분포
+
+각 변수는 원래 단위로 먼저 확인합니다. 큰 값이 있다는 이유로 삭제하지 않습니다. 분포가 치우친 정도와 변환 전후의 비교는 그룹 평균 분석에서 별도로 설명합니다.
+
+
+```{r distributions, results="asis", fig.height=9}
+numeric_summary_all <- summarize_numeric_groups(numeric_long, "variable") |>
+  dplyr::arrange(match(.data$variable, numeric_vars))
+store_table(numeric_summary_all, "numeric_summary.csv")
+show_table(numeric_summary_all, "연속형 변수 요약", max_rows = 60)
+for (page in split(numeric_vars, ceiling(seq_along(numeric_vars) / 12))) {
+  plot_data <- dplyr::filter(numeric_long, .data$variable %in% page)
+  figure <- ggplot2::ggplot(plot_data, ggplot2::aes(value)) +
+    ggplot2::geom_histogram(bins = 30, fill = "#227c9d", na.rm = TRUE) +
+    ggplot2::facet_wrap(~variable, scales = "free", ncol = 3) +
+    ggplot2::labs(x = "Original units", y = "Count", title = "Continuous distributions") +
+    base_theme
+  print(figure)
+}
+cat_summary <- purrr::map(categorical_vars, function(v) {
+  t <- as.data.frame(table(value = analysis_sample[[v]], useNA = "ifany"))
+  data.frame(
+    variable = v, value = as.character(t$value), n = t$Freq,
+    proportion = t$Freq / nrow(analysis_sample)
+  )
+}) |>
+  dplyr::bind_rows()
+store_table(cat_summary, "categorical_summary.csv")
+```
+
+
+## 범주형 변수의 분포
+
+그림의 코드는 위 변수 목록과 원래 코드 설명을 함께 확인합니다. 범주의 이름과 의미를 임의로 합치지 않습니다.
+
+
+```{r categorical-distributions, fig.height=9}
+for (page in split(categorical_vars, ceiling(seq_along(categorical_vars) / 12))) {
+  q <- cat_summary[cat_summary$variable %in% page, ]
+  q$value[is.na(q$value)] <- "Missing"
+  figure <- ggplot2::ggplot(q, ggplot2::aes(value, n)) +
+    ggplot2::geom_col(fill = "#64748b") +
+    ggplot2::facet_wrap(~variable, scales = "free", ncol = 3) +
+    ggplot2::labs(
+      x = "Code (see variable dictionary)", y = "Count",
+      title = "Categorical distributions"
+    ) +
+    base_theme +
+    ggplot2::theme(axis.text.x = ggplot2::element_text(angle = 60, hjust = 1, size = 7))
+  print(figure)
+}
+```
+
+
+# 폐 관련 변수와 다른 변수의 관계
+
+## 변수쌍별 관계 계산
+
+연속형 쌍에는 Spearman/Pearson correlation, 범주형 쌍에는 Cramer's V, 혼합형 쌍에는 eta²를 사용합니다. 통계량의 뜻과 범위가 다르므로 서로 크기를 직접 비교하지 않습니다. 각각 두 값이 모두 관측된 사람에서 계산하며, 실제 관측 인원도 함께 기록합니다.
+
+현재의 그림은 가중치 없는 탐색 결과입니다. 뒤의 그룹 평균·평균 차이 분석은 survey design을 사용합니다. 상관이 크다고 변수를 지우거나 graph edge로 확정하지 않습니다.
+
+
+```{r pairwise-associations}
+pairs <- combn(exploration_vars, 2, simplify = FALSE)
+# 한 변수쌍의 관측 인원과 관계 통계를 계산합니다.
+summarize_pair <- function(pair) {
+  v1 <- pair[1]
+  v2 <- pair[2]
+  ok <- complete.cases(analysis_sample[c(v1, v2)])
+  x <- analysis_sample[[v1]][ok]
+  y <- analysis_sample[[v2]][ok]
+  n <- sum(ok)
+  numeric1 <- is.numeric(x)
+  numeric2 <- is.numeric(y)
+  type <- if (numeric1 && numeric2) {
+    "numeric_numeric"
+  } else if (!numeric1 && !numeric2) {
+    "categorical_categorical"
+  } else {
+    "numeric_categorical"
+  }
+  out <- data.frame(
+    variable1 = v1, variable2 = v2, pair_type = type,
+    n_pair = n, n_missing_either = nrow(analysis_sample) - n,
+    observed_pct = n / nrow(analysis_sample) * 100,
+    Spearman = NA_real_, Pearson = NA_real_, Cramers_V = NA_real_,
+    Cramers_V_corrected = NA_real_, eta_squared = NA_real_,
+    min_observed_group_n = NA_integer_, sparse_expected_pct = NA_real_,
+    status = "ok",
+    pulmonary_involved = v1 %in% prepared_data$pulmonary | v2 %in% prepared_data$pulmonary,
+    pulmonary_other_pair = xor(v1 %in% prepared_data$pulmonary, v2 %in% prepared_data$pulmonary)
+  )
+  if (n == 0) {
+    out$status <- "no_joint_observations"
+    return(out)
+  }
+  if (n < min_pair_n) {
+    out$status <- "insufficient_pair_n"
+    return(out)
+  }
+  if (length(unique(x)) < 2 || length(unique(y)) < 2) {
+    out$status <- "constant_in_pair"
+    return(out)
+  }
+  if (type == "numeric_numeric") {
+    out$Spearman <- cor(x, y, method = "spearman")
+    out$Pearson <- cor(x, y, method = "pearson")
+  } else if (type == "categorical_categorical") {
+    s <- cramer_stats(x, y)
+    out$Cramers_V <- s["V"]
+    out$Cramers_V_corrected <- s["V_corrected"]
+    out$sparse_expected_pct <- s["sparse_expected_pct"]
+    out$min_observed_group_n <- min(c(table(droplevels(x)), table(droplevels(y))))
+    if (out$sparse_expected_pct > 20) out$status <- "sparse_contingency_descriptive_only"
+  } else {
+    numeric_x <- if (numeric1) x else y
+    group <- if (numeric1) y else x
+    out$eta_squared <- eta_squared(numeric_x, droplevels(group))
+    out$min_observed_group_n <- min(table(droplevels(group)))
+    if (out$min_observed_group_n < min_group_n) out$status <- "small_group_descriptive_only"
+  }
+  out
+}
+assoc <- purrr::map(pairs, summarize_pair) |> dplyr::bind_rows()
+# 정의상 연결은 관계의 크기와 무관하게 표시하며 행·변수를 제거하지 않습니다.
+known <- prepared_data$known_measurement_relationships
+assoc$definition_or_shared_measurement <- vapply(seq_len(nrow(assoc)), function(i) {
+  a <- assoc$variable1[i]
+  b <- assoc$variable2[i]
+  forward <- known$variable == a & known$related_to == b
+  reverse <- known$variable == b & known$related_to == a
+  hit <- forward | reverse
+  direct <- known$relation[hit]
+  measurement_vars <- prepared_data$metadata$variable[
+    prepared_data$metadata$영역 == "폐활량"
+  ]
+  if (a %in% measurement_vars && b %in% measurement_vars) {
+    direct <- c(direct, "shared_spirometry_exam")
+  }
+  paste(unique(direct), collapse = ";")
+}, character(1))
+store_table(assoc, "pairwise_associations_all.csv")
+store_table(assoc[assoc$pulmonary_other_pair, ], "pulmonary_other_associations.csv")
+```
+
+
+```{r association-heatmaps, fig.width=13, fig.height=10}
+association_matrix <- function(rows, columns, metric) {
+  m <- matrix(NA_real_, length(rows), length(columns), dimnames = list(rows, columns))
+  for (i in seq_len(nrow(assoc))) {
+    a <- assoc$variable1[i]
+    b <- assoc$variable2[i]
+    value <- assoc[[metric]][i]
+    if (a %in% rows && b %in% columns) m[a, b] <- value
+    if (b %in% rows && a %in% columns) m[b, a] <- value
+  }
+  m
+}
+plot_heat <- function(m, title, signed = FALSE) {
+  ix <- expand.grid(row = seq_len(nrow(m)), col = seq_len(ncol(m)))
+  plot_data <- data.frame(
+    x = factor(colnames(m)[ix$col], levels = colnames(m)),
+    y = factor(rownames(m)[ix$row], levels = rev(rownames(m))), value = m[as.matrix(ix)]
+  )
+  p <- ggplot2::ggplot(plot_data, ggplot2::aes(.data$x, .data$y, fill = .data$value)) +
+    ggplot2::geom_tile() +
+    ggplot2::labs(
+      x = NULL, y = NULL, title = title,
+      subtitle = "Pairwise available observations; N is stored with each pair"
+    ) +
+    base_theme +
+    ggplot2::theme(
+      axis.text.x = ggplot2::element_text(angle = 90, hjust = 1, size = 7),
+      axis.text.y = ggplot2::element_text(size = 7)
+    )
+  if (signed) {
+    p <- p + ggplot2::scale_fill_gradient2(
+      low = "#2166ac", mid = "white", high = "#b2182b",
+      limits = c(-1, 1), na.value = "grey85"
+    )
+  } else {
+    p <- p + ggplot2::scale_fill_gradient(
+      low = "white", high = "#6d28d9", limits = c(0, 1),
+      na.value = "grey85"
+    )
+  }
+  print(p)
+}
+plot_heat(association_matrix(numeric_vars, numeric_vars, "Spearman"), "Spearman correlation", TRUE)
+plot_heat(
+  association_matrix(categorical_vars, categorical_vars, "Cramers_V_corrected"),
+  "Bias-corrected Cramer's V"
+)
+plot_heat(
+  association_matrix(continuous_outcomes, setdiff(categorical_vars, "GOLD_stage"), "eta_squared"),
+  "Pulmonary measurements vs categorical variables: eta squared"
+)
+```
+
+
+## 폐기능과 나이·신체계측·혈당
+
+아래 조합은 상관의 순위가 아니라 살펴볼 관점으로 미리 정했습니다. 측정 단위·범위가 다른 폐기능 지표가 같은 설명변수와 어떻게 다르게 움직이는지 봅니다.
+
+
+```{r pulmonary-scatter, fig.height=8}
+exposures <- c("age", "HE_ht", "HE_BMI", "HE_wc", "HE_sbp", "HE_glu")
+for (exposure in exposures) {
+  plot_data <- analysis_sample |>
+    dplyr::select(dplyr::all_of(c(exposure, continuous_outcomes))) |>
+    tidyr::pivot_longer(
+      cols = dplyr::all_of(continuous_outcomes),
+      names_to = "variable", values_to = "y"
+    ) |>
+    dplyr::mutate(x = .data[[exposure]]) |>
+    tidyr::drop_na(dplyr::all_of(c("x", "y")))
+  figure <- ggplot2::ggplot(plot_data, ggplot2::aes(x, y)) +
+    ggplot2::geom_point(alpha = .15, size = .4, colour = "#227c9d") +
+    ggplot2::facet_wrap(~variable, scales = "free_y", ncol = 3) +
+    ggplot2::labs(
+      x = exposure, y = "Original pulmonary units",
+      title = paste("Pulmonary measurements vs", exposure)
+    ) +
+    base_theme
+  print(figure)
+}
+```
+
+
+## GOLD별 분포와 증상·의사진단별 폐기능
+
+기존 탐색에서 보았던 GOLD별 분포와 기침·가래·폐결핵·천식 진단별 폐기능 분포도 남깁니다. GOLD와 그 계산에 쓰인 값이 함께 움직이는 것은 정의에 따른 부분이 있습니다. 증상·진단별 분포는 그룹이 겹치는 정도를 보는 그림이며 인과 효과를 뜻하지 않습니다.
+
+```{r gold-and-respiratory-distributions, fig.height=9}
+by_gold <- summarize_numeric_groups(numeric_long, c("variable", "GOLD_stage")) |>
+  dplyr::arrange(match(.data$variable, numeric_vars), .data$GOLD_stage)
+store_table(by_gold, "numeric_by_gold.csv")
+for (page in split(numeric_vars, ceiling(seq_along(numeric_vars) / 12))) {
+  plot_data <- dplyr::filter(numeric_long, .data$variable %in% page)
+  figure <- ggplot2::ggplot(plot_data, ggplot2::aes(GOLD_stage, value)) +
+    ggplot2::geom_boxplot(outlier.alpha = .25, na.rm = TRUE) +
+    ggplot2::facet_wrap(~variable, scales = "free_y", ncol = 3) +
+    ggplot2::labs(
+      x = "GOLD category", y = "Original units",
+      title = "Distributions by GOLD category"
+    ) +
+    base_theme +
+    ggplot2::theme(axis.text.x = ggplot2::element_text(angle = 45, hjust = 1, size = 7))
+  print(figure)
+}
+by_respiratory_group <- list()
+for (g in c("HE_cough1", "HE_sput1", "DJ2_dg", "DJ4_dg")) {
+  plot_data <- purrr::map(continuous_outcomes, function(v) {
+    ok <- complete.cases(analysis_sample[c(v, g)])
+    group <- factor(
+      as.character(analysis_sample[[g]][ok]),
+      levels = 0:1, labels = c("No", "Yes")
+    )
+    data.frame(variable = v, group = group, value = analysis_sample[[v]][ok])
+  }) |>
+    dplyr::bind_rows()
+  by_respiratory_group[[g]] <- purrr::map(continuous_outcomes, function(v) {
+    purrr::map(levels(analysis_sample[[g]]), function(level) {
+      ix <- !is.na(analysis_sample[[g]]) & analysis_sample[[g]] == level
+      cbind(
+        group_variable = g, group_code = level, variable = v,
+        numeric_summary(analysis_sample[[v]][ix])
+      )
+    }) |>
+      dplyr::bind_rows()
+  }) |>
+    dplyr::bind_rows()
+  figure <- ggplot2::ggplot(plot_data, ggplot2::aes(group, value)) +
+    ggplot2::geom_boxplot(outlier.alpha = .25) +
+    ggplot2::facet_wrap(~variable, scales = "free_y", ncol = 3) +
+    ggplot2::labs(
+      x = g, y = "Original pulmonary units",
+      title = paste("Pulmonary distributions by", g)
+    ) +
+    base_theme
+  print(figure)
+}
+store_table(dplyr::bind_rows(by_respiratory_group), "pulmonary_by_respiratory_groups.csv")
+store_table(as.data.frame(table(
+  GOLD_stage = analysis_sample$GOLD_stage,
+  HE_COPD = analysis_sample$HE_COPD, useNA = "ifany"
+)), "gold_vs_HE_COPD.csv")
+```
+
+## 나이·성별을 살펴보는 보조 관계 분석
+
+단순 상관이 나이·성별 구성과 함께 달라지는지 보기 위해 순위값을 나이 순위·성별에 회귀한 후 잔차 사이의 상관을 계산합니다. 이 값은 graph의 조건부 독립성 검정이나 모든 교란을 보정한 인과 효과가 아닙니다.
+
+```{r rank-residual-correlations}
+rank_residual <- purrr::map(pairs, function(pair) {
+  a <- pair[1]
+  b <- pair[2]
+  numeric_pair <- is.numeric(analysis_sample[[a]]) && is.numeric(analysis_sample[[b]])
+  pulmonary_other_pair <- xor(a %in% prepared_data$pulmonary, b %in% prepared_data$pulmonary)
+  if (!numeric_pair || !pulmonary_other_pair || any(c(a, b) %in% c("age", "sex"))) {
+    return(NULL)
+  }
+  ok <- complete.cases(analysis_sample[c(a, b, "age", "sex")])
+  n <- sum(ok)
+  if (n < min_pair_n) {
+    return(data.frame(
+      variable1 = a, variable2 = b, n = n,
+      rank_residual_correlation_age_sex = NA_real_
+    ))
+  }
+  x <- data.frame(
+    rx = rank(analysis_sample[[a]][ok]), ry = rank(analysis_sample[[b]][ok]),
+    rank_age = rank(analysis_sample$age[ok]), sex = droplevels(analysis_sample$sex[ok])
+  )
+  rx <- residuals(lm(rx ~ rank_age + sex, data = x))
+  ry <- residuals(lm(ry ~ rank_age + sex, data = x))
+  data.frame(variable1 = a, variable2 = b, n = n, rank_residual_correlation_age_sex = cor(rx, ry))
+}) |>
+  dplyr::bind_rows()
+store_table(rank_residual, "pulmonary_numeric_rank_residual_age_sex.csv")
+```
+
+# 그룹별 분포와 변환 비교
+
+## 비교할 그룹과 주요 결과
+
+주요 그룹은 **성별과 강원도 여부**입니다. 추가로 동·읍면, 현재흡연 여부, 신체활동 여부, 교육수준, 가구소득을 봅니다. 비교 그룹은 p-value를 계산하기 전에 정해 두었습니다.
+
+- 연속형 결과: FVC, FVC %pred, FEV1, FEV1 %pred, FEV1/FVC, FEV6, FEF25–75, PEF의 8개 변수
+- 0/1 결과: 기침, 가래, 폐결핵·천식·알레르기비염·부비동염 의사진단의 6개 변수
+- 0/1 변수의 평균은 **해당 비율**입니다. 예를 들어 평균 0.10은 10%를 뜻합니다. 이 변수에는 log10 변환이나 분포의 대칭성 검사를 하지 않습니다.
+- GOLD와 HE_COPD의 범주 번호에는 평균을 계산하지 않습니다.
+
+```{r groups-and-survey}
+group_maps <- list(
+  sex = c("1" = "Male", "2" = "Female"),
+  gangwon = c("Non-Gangwon" = "Non-Gangwon", "Gangwon" = "Gangwon"),
+  town_t = c("1" = "Dong", "2" = "Eup/Myeon"),
+  sm_presnt = c("0" = "Not current", "1" = "Current"),
+  pa_aerobic = c("0" = "No", "1" = "Yes"),
+  edu = c("1" = "Elementary or below", "2" = "Middle", "3" = "High", "4" = "College or above"),
+  ho_incm = c("1" = "Lowest", "2" = "Lower middle", "3" = "Upper middle", "4" = "Highest")
+)
+make_group <- function(x, g) {
+  factor(as.character(x),
+    levels = names(group_maps[[g]]),
+    labels = unname(group_maps[[g]])
+  )
+}
+as_binary <- function(x) {
+  y <- as.numeric(as.character(x))
+  stopifnot(all(is.na(y) | y %in% 0:1))
+  y
+}
+survey_data <- prepared_data$all_selected[prepared_data$design_index, , drop = FALSE]
+survey_data$in_primary <- prepared_data$primary_index[prepared_data$design_index]
+full_design <- survey::svydesign(
+  ids = ~psu, strata = ~kstrata, weights = ~wt_pft,
+  nest = TRUE, data = survey_data
+)
+domain <- subset(full_design, in_primary)
+design_coverage <- data.frame(
+  primary_people = nrow(analysis_sample), people_with_survey_design = nrow(domain$variables),
+  not_used_in_survey_calculation = nrow(analysis_sample) - nrow(domain$variables),
+  PSU = length(unique(domain$variables$psu)), design_df = survey::degf(domain)
+)
+store_table(design_coverage, "survey_coverage.csv")
+```
+
+## 분포의 치우침을 확인하는 방법
+
+각 변수의 그룹별 histogram, Q–Q plot, skewness를 확인합니다. skewness의 절대값이 1을 넘으면 변환을 검토하는 기준으로 삼습니다. 이 기준은 normal distribution을 판정하는 엄격한 경계가 아닙니다.
+
+1. 관측값이 20개 이상인 그룹에서 skewness를 계산하고, 모든 비교 그룹 중 가장 큰 절대값을 확인합니다.
+2. 이 값이 1을 넘으면 log10, square를 비교합니다. FEV1/FVC에는 logit도 비교합니다. log10은 양수에만, logit은 0과 1 사이의 비율에만 씁니다. 임의의 상수를 더하지 않습니다.
+3. 최대 절대 skewness가 20% 이상 줄어든 변환만 보조 분석에 사용합니다. 후보 간 차이가 0.10 이내이면 log10을 우선합니다.
+4. 변환은 변수마다 하나의 식을 정해 모든 그룹에 똑같이 적용합니다. 그룹별로 다른 식을 쓰지 않으며 원래 값을 덮어쓰지 않습니다.
+5. 원래 단위의 평균 차이를 주 분석으로 남깁니다. 변환 후 p-value가 작아졌는지에 따라 주 분석을 바꾸지 않습니다.
+
+```{r transformation-plan}
+skewness <- function(x) {
+  x <- x[is.finite(x)]
+  n <- length(x)
+  if (n < 3 || sd(x) == 0) {
+    return(NA_real_)
+  }
+  m2 <- mean((x - mean(x))^2)
+  m3 <- mean((x - mean(x))^3)
+  sqrt(n * (n - 1)) / (n - 2) * m3 / m2^1.5
+}
+transform_value <- function(x, method) {
+  if (method == "original") {
+    return(x)
+  }
+  if (method == "log10") {
+    return(log10(x))
+  }
+  if (method == "square") {
+    return(x^2)
+  }
+  if (method == "logit") {
+    return(log(x / (1 - x)))
+  }
+  stop("지원하지 않는 변환: ", method)
+}
+shape_rows <- list()
+selection_rows <- list()
+for (v in continuous_outcomes) {
+  x <- analysis_sample[[v]]
+  observed <- x[is.finite(x)]
+  methods <- "original"
+  if (length(observed) && all(observed > 0)) methods <- c(methods, "log10", "square")
+  if (v == "HE_fev1fvc" && all(observed > 0 & observed < 1)) methods <- c(methods, "logit")
+  current <- list()
+  for (method in methods) {
+    for (g in group_vars) {
+      grouping <- make_group(analysis_sample[[g]], g)
+      for (level in levels(grouping)) {
+        ix <- !is.na(grouping) & grouping == level & is.finite(x)
+        values <- transform_value(x[ix], method)
+        row <- data.frame(
+          variable = v, group_variable = g, group = level, scale = method,
+          n = length(values), skewness = skewness(values),
+          eligible_for_shape_rule = length(values) >= skew_min_group_n
+        )
+        current[[length(current) + 1L]] <- row
+      }
+    }
+  }
+  current <- dplyr::bind_rows(current)
+  scores <- vapply(methods, function(method) {
+    q <- current[current$scale == method & current$eligible_for_shape_rule, ]
+    if (!nrow(q) || all(is.na(q$skewness))) {
+      return(Inf)
+    }
+    max(abs(q$skewness), na.rm = TRUE)
+  }, numeric(1))
+  raw_score <- scores["original"]
+  chosen <- "original"
+  if (is.finite(raw_score) && raw_score > skew_threshold) {
+    alternatives <- scores[names(scores) != "original"]
+    if (length(alternatives)) {
+      best <- names(which.min(alternatives))
+      if (alternatives[best] <= raw_score * (1 - min_skew_improvement)) {
+        chosen <- best
+        log10_available <- "log10" %in% names(alternatives)
+        log10_is_close <- alternatives["log10"] <= alternatives[best] + .10
+        log10_improves <- alternatives["log10"] <= raw_score * (1 - min_skew_improvement)
+        if (log10_available && log10_is_close && log10_improves) {
+          chosen <- "log10"
+        }
+      }
+    }
+  }
+  selection_rows[[v]] <- data.frame(
+    variable = v, max_abs_skew_original = unname(raw_score),
+    selected_scale = chosen, max_abs_skew_selected = unname(scores[chosen]),
+    note = if (chosen == "original") {
+      "원래 값을 유지. 변환 필요 기준에 해당하지 않거나 개선이 작음"
+    } else {
+      "그룹별 비대칭 감소를 기준으로 선택한 보조 변환. 원래 값은 보존"
+    }
+  )
+  shape_rows[[v]] <- current
+}
+shape_table <- dplyr::bind_rows(shape_rows)
+rownames(shape_table) <- NULL
+transform_plan <- dplyr::bind_rows(selection_rows)
+rownames(transform_plan) <- NULL
+store_table(shape_table, "distribution_shape_by_group.csv")
+store_table(transform_plan, "transformation_plan.csv")
+```
+
+```{r transformation-summary, results='asis'}
+show_table(transform_plan, "변수별 변환 검토 결과")
+show_table(shape_table[shape_table$group_variable %in% primary_groups, ],
+  "성별·강원도 여부별 skewness: 원래 값과 변환 후보",
+  max_rows = 150
+)
+```
+
+## 성별·강원도 여부별 histogram과 Q–Q plot
+
+Histogram은 그룹 크기가 달라도 분포 모양을 비교할 수 있도록 density로 표시합니다. Q–Q plot은 점이 직선에서 어떻게 벗어나는지 확인하는 보조 그림입니다. 변환 후에도 비대칭이 남을 수 있으며, 그림이 대칭처럼 보여도 normal distribution이 보장되지는 않습니다.
+
+```{r primary-group-shapes, fig.height=9}
+for (g in primary_groups) {
+  plot_data <- purrr::map(continuous_outcomes, function(v) {
+    group <- make_group(analysis_sample[[g]], g)
+    x <- analysis_sample[[v]]
+    ok <- !is.na(group) & is.finite(x)
+    data.frame(variable = v, group = group[ok], value = x[ok])
+  }) |>
+    dplyr::bind_rows()
+  figure <- ggplot2::ggplot(plot_data, ggplot2::aes(value, fill = group, colour = group)) +
+    ggplot2::geom_histogram(ggplot2::aes(y = ggplot2::after_stat(density)),
+      bins = 25,
+      position = "identity", alpha = .3
+    ) +
+    ggplot2::facet_wrap(~variable, scales = "free", ncol = 3) +
+    ggplot2::labs(
+      x = "Original units", y = "Density",
+      title = paste("Original distributions by", g)
+    ) +
+    base_theme
+  print(figure)
+  figure <- ggplot2::ggplot(plot_data, ggplot2::aes(sample = value, colour = group)) +
+    ggplot2::stat_qq(alpha = .35, size = .5) +
+    ggplot2::stat_qq_line() +
+    ggplot2::facet_wrap(~variable, scales = "free", ncol = 3) +
+    ggplot2::labs(
+      title = paste("Original Q-Q plots by", g), x = "Normal theoretical quantile",
+      y = "Observed value"
+    ) +
+    base_theme
+  print(figure)
+  changed <- transform_plan$variable[transform_plan$selected_scale != "original"]
+  if (length(changed)) {
+    transformed <- purrr::map(changed, function(v) {
+      method <- transform_plan$selected_scale[match(v, transform_plan$variable)]
+      group <- make_group(analysis_sample[[g]], g)
+      ok <- !is.na(group) & is.finite(analysis_sample[[v]])
+      data.frame(
+        variable = paste(v, method, sep = " / "), group = group[ok],
+        value = transform_value(analysis_sample[[v]][ok], method)
+      )
+    }) |>
+      dplyr::bind_rows()
+    figure <- ggplot2::ggplot(transformed, ggplot2::aes(value, fill = group, colour = group)) +
+      ggplot2::geom_histogram(ggplot2::aes(y = ggplot2::after_stat(density)),
+        bins = 25,
+        position = "identity", alpha = .3
+      ) +
+      ggplot2::facet_wrap(~variable, scales = "free", ncol = 3) +
+      ggplot2::labs(
+        title = paste("Supplementary transformed distributions by", g),
+        x = "Transformed units", y = "Density"
+      ) +
+      base_theme
+    print(figure)
+    figure <- ggplot2::ggplot(transformed, ggplot2::aes(sample = value, colour = group)) +
+      ggplot2::stat_qq(alpha = .35, size = .5) +
+      ggplot2::stat_qq_line() +
+      ggplot2::facet_wrap(~variable, scales = "free", ncol = 3) +
+      ggplot2::labs(title = paste("Supplementary transformed Q-Q plots by", g)) +
+      base_theme
+    print(figure)
+  }
+}
+```
+
+# 그룹 평균과 평균 차이 분석
+
+## 분석 방법과 해석 범위
+
+**원래 단위의 survey-weighted arithmetic mean과 평균 차이가 주 분석**입니다. 변환한 변수의 평균 차이는 별도의 보조 결과로 표시합니다.
+
+- `psu`, `kstrata`, `wt_pft`로 survey design을 만들고, 위에서 정한 주 대상자를 domain으로 선택합니다.
+- 연속형 결과와 0/1 결과 모두 `survey::svyglm(..., family=gaussian())`의 identity link로 그룹 평균 차이를 계산합니다. 0/1 결과의 차이는 **percentage points**로 표시합니다. 분류모델을 학습하는 과정이 아닙니다.
+- 두 그룹은 두 번째 그룹에서 기준 그룹을 뺀 차이입니다. 세 그룹 이상은 전체 그룹 평균이 같은지 Wald test를 하고, 각 그룹과 기준 그룹의 차이도 저장합니다. 모든 그룹쌍을 비교하는 것은 아닙니다.
+- survey standard error를 사용합니다. 강원도는 조사구가 6개뿐이므로 사람 수 104명을 독립 표본 104개로 취급하지 않습니다.
+- 평균 차이의 t/F 계산에는 모델의 자유도와 각 그룹의 design degrees of freedom 중 가장 작은 값을 사용합니다. 이는 작은 지역 그룹에 대해 보수적으로 비교하기 위한 이 문서의 선택입니다. 강원도 여부 비교에서는 이 값이 작아 confidence interval이 넓을 수 있습니다.
+- 0/1 결과에서 어느 그룹의 해당자 또는 비해당자가 5명 미만이면 p-value를 비워 두고 이유를 표시합니다. 작은 표본에서 확실한 차이처럼 읽히는 것을 피하기 위한 기준입니다.
+- 여러 결과를 동시에 비교하므로 **원래 값의 전체 그룹 검정에 BH-adjusted p-value**를 제공합니다. 변환 후 결과는 별도 family로 보정합니다. 통계적 차이가 작다고 변수를 제거하지 않습니다.
+- 나이·성별 등을 추가로 보정한 인과 효과가 아닙니다. 그룹 구성 차이와 시간 순서를 고려해 해석해야 합니다.
+
+변환은 측정 단위를 바꿉니다. log10 차이를 원래 단위의 산술평균 차이로 해석하면 안 됩니다. log10 차이에 10을 밑으로 지수를 취하면 geometric mean ratio가 되지만, 이 문서의 기본 표는 계산한 scale을 그대로 표시합니다. square나 logit 차이도 원래 단위의 차이가 아닙니다.
+
+```{r group-comparison-functions}
+# 입력은 한 그룹의 survey design입니다. 평균과 CI를 한 행으로 반환합니다.
+summarize_survey_group <- function(group_design, group_var, outcome, scale, binary, group_label) {
+  values <- group_design$variables$.outcome
+  design_df <- survey::degf(group_design)
+  context <- paste(group_var, outcome, scale, group_label, sep = " / ")
+  mean_fit <- with_notice(
+    survey::svymean(~.outcome, group_design, na.rm = TRUE), context
+  )
+  estimate <- as.numeric(coef(mean_fit))
+  standard_error <- as.numeric(survey::SE(mean_fit))
+  interval <- if (design_df > 0) {
+    estimate + c(-1, 1) * qt(.975, design_df) * standard_error
+  } else {
+    c(NA_real_, NA_real_)
+  }
+  if (binary) {
+    if (length(unique(values)) == 2 && design_df > 0) {
+      proportion_fit <- with_notice(
+        survey::svyciprop(~.outcome, group_design, method = "logit", df = design_df),
+        context
+      )
+      interval <- as.numeric(confint(proportion_fit))
+    } else {
+      interval <- c(NA_real_, NA_real_)
+    }
+  }
+  data.frame(
+    group_variable = group_var, outcome = outcome,
+    outcome_kind = if (binary) "binary" else "continuous",
+    scale = scale, group = group_label,
+    n = length(values), n_PSU = length(unique(group_design$variables$psu)),
+    design_df = design_df, unweighted_mean = mean(values), sample_SD = sd(values),
+    median = median(values), Q1 = as.numeric(quantile(values, .25)),
+    Q3 = as.numeric(quantile(values, .75)), weighted_mean = estimate,
+    SE = standard_error, lower = interval[1], upper = interval[2],
+    events = if (binary) sum(values == 1) else NA_integer_
+  )
+}
+# 기준 그룹 대비 차이를 구성합니다. factor의 treatment coding을 명시합니다.
+summarize_contrasts <- function(
+  fit, groups, group_var, outcome, scale, binary, effective_df,
+  status
+) {
+  estimates <- coef(fit)
+  covariance <- vcov(fit)
+  purrr::map(seq_along(groups)[-1], function(index) {
+    estimate <- as.numeric(estimates[index])
+    standard_error <- sqrt(covariance[index, index])
+    interval <- if (effective_df > 0) {
+      estimate + c(-1, 1) * qt(.975, effective_df) * standard_error
+    } else {
+      c(NA_real_, NA_real_)
+    }
+    p_value <- if (status == "ok" && is.finite(standard_error) && standard_error > 0) {
+      2 * pt(-abs(estimate / standard_error), effective_df)
+    } else {
+      NA_real_
+    }
+    multiplier <- if (binary) 100 else 1
+    unit <- if (binary) {
+      "percentage points"
+    } else if (scale == "original") {
+      "original units"
+    } else {
+      paste0(scale, " units")
+    }
+    data.frame(
+      group_variable = group_var, outcome = outcome,
+      outcome_kind = if (binary) "binary" else "continuous", scale = scale,
+      contrast = paste(groups[index], "minus", groups[1]),
+      reference = groups[1], comparison = groups[index],
+      estimate = estimate * multiplier, SE = standard_error * multiplier,
+      lower = interval[1] * multiplier, upper = interval[2] * multiplier,
+      unit = unit, df = effective_df, p = p_value, status = status
+    )
+  }) |>
+    dplyr::bind_rows()
+}
+# 이 함수는 관측 범위를 정하고 survey model을 계산하는 일만 맡습니다.
+compare_one <- function(group_var, outcome, scale = "original", binary = FALSE) {
+  comparison_design <- domain
+  comparison_design$variables$.group <- make_group(
+    comparison_design$variables[[group_var]], group_var
+  )
+  outcome_values <- comparison_design$variables[[outcome]]
+  comparison_design$variables$.outcome <- if (binary) {
+    as_binary(outcome_values)
+  } else {
+    transform_value(outcome_values, scale)
+  }
+  observed <- !is.na(comparison_design$variables$.group) &
+    is.finite(comparison_design$variables$.outcome)
+  comparison_design <- comparison_design[observed, ]
+  comparison_design$variables$.group <- droplevels(comparison_design$variables$.group)
+  groups <- levels(comparison_design$variables$.group)
+  if (length(groups) < 2) stop("비교 가능한 그룹이 부족합니다: ", group_var, " / ", outcome)
+  # R session의 contrasts 옵션이 달라도 기준 그룹과 계산식이 같도록 고정합니다.
+  contrasts(comparison_design$variables$.group) <- contr.treatment(length(groups))
+  group_means <- purrr::map(groups, function(group_label) {
+    selected <- comparison_design$variables$.group == group_label
+    summarize_survey_group(
+      comparison_design[selected, ], group_var, outcome, scale, binary, group_label
+    )
+  }) |>
+    dplyr::bind_rows()
+  sparse_binary <- binary && any(group_means$events < 5 | group_means$n - group_means$events < 5)
+  fit <- with_notice(
+    survey::svyglm(.outcome ~ .group, comparison_design, family = gaussian()),
+    paste(group_var, outcome, scale, "mean comparison")
+  )
+  effective_df <- min(c(group_means$design_df, fit$df.residual))
+  status <- if (effective_df <= 0) {
+    "no_design_df"
+  } else if (sparse_binary) {
+    "sparse_binary_no_p"
+  } else {
+    "ok"
+  }
+  global_p <- NA_real_
+  if (status == "ok") {
+    test <- with_notice(
+      survey::regTermTest(fit, ~.group, df = effective_df, method = "Wald"),
+      paste(group_var, outcome, scale, "Wald test")
+    )
+    global_p <- as.numeric(test$p)
+  }
+  global <- data.frame(
+    group_variable = group_var, outcome = outcome,
+    outcome_kind = if (binary) "binary" else "continuous", scale = scale,
+    n = nrow(comparison_design$variables), n_groups = length(groups), df = effective_df,
+    p = global_p, status = status
+  )
+  list(
+    means = group_means,
+    contrasts = summarize_contrasts(
+      fit, groups, group_var, outcome, scale, binary, effective_df, status
+    ),
+    global = global
+  )
+}
+```
+
+```{r calculate-group-tests}
+comparison_results <- list()
+for (g in group_vars) {
+  for (v in continuous_outcomes) {
+    comparison_results[[paste(g, v, "original")]] <- compare_one(g, v)
+    method <- transform_plan$selected_scale[match(v, transform_plan$variable)]
+    if (method != "original") {
+      comparison_results[[paste(g, v, method)]] <- compare_one(g, v,
+        scale = method
+      )
+    }
+  }
+  for (v in binary_outcomes) {
+    comparison_results[[paste(g, v, "binary")]] <- compare_one(g, v,
+      binary = TRUE
+    )
+  }
+}
+# 전체 그룹 검정과 기준 그룹 대비 비교의 BH 보정 범위를 구분합니다.
+adjust_p_values <- function(data) {
+  data |>
+    dplyr::mutate(test_family = ifelse(.data$scale == "original", "primary", "supplementary")) |>
+    dplyr::group_by(.data$test_family) |>
+    dplyr::mutate(p_BH = p.adjust(.data$p, method = "BH", n = dplyr::n())) |>
+    dplyr::ungroup() |>
+    dplyr::select(-dplyr::all_of("test_family")) |>
+    as.data.frame()
+}
+group_means <- purrr::map(comparison_results, "means") |> dplyr::bind_rows()
+contrasts <- purrr::map(comparison_results, "contrasts") |>
+  dplyr::bind_rows() |>
+  adjust_p_values()
+global_tests <- purrr::map(comparison_results, "global") |>
+  dplyr::bind_rows() |>
+  adjust_p_values()
+store_table(group_means, "group_means.csv")
+store_table(global_tests, "group_global_tests.csv")
+store_table(contrasts, "group_contrasts.csv")
+```
+
+```{r survey-coverage, results='asis'}
+show_table(design_coverage, "survey design에 포함된 범위")
+show_table(
+  data.frame(
+    family = c("Primary: original scale", "Supplementary: transformed scale"),
+    planned_global_tests = c(
+      sum(global_tests$scale == "original"),
+      sum(global_tests$scale != "original")
+    ),
+    p_available = c(
+      sum(global_tests$scale == "original" & !is.na(global_tests$p)),
+      sum(global_tests$scale != "original" & !is.na(global_tests$p))
+    )
+  ),
+  "BH-adjusted p-value를 계산한 범위"
+)
+```
+
+## 성별·강원도 여부별 평균과 차이
+
+원래 단위의 평균·confidence interval과 평균 차이를 먼저 봅니다. `Female minus Male`은 여성 평균에서 남성 평균을 뺀 값입니다. 아래 표의 p_BH는 모든 사전 지정 기준 그룹 대비 비교(contrast)를 한 family로 묶어 보정한 값입니다. 전체 그룹 검정(global test)의 p_BH는 별도 family로 계산하며, 추가 그룹 표와 저장 결과에서 확인할 수 있습니다. 이 표에 나온 항목만 골라 보정한 값이 아닙니다.
+
+```{r sex-mean-tables, results='asis'}
+for (g in primary_groups) {
+  cat(paste0("<h3>", if (g == "sex") "성별" else "강원도 / 비강원도", "</h3>"))
+  m <- comparison_rows(group_means, g, kind = "continuous")
+  show_table(
+    m[c(
+      "outcome", "group", "n", "n_PSU", "weighted_mean", "SE", "lower", "upper", "sample_SD",
+      "median"
+    )],
+    "원래 단위: survey-weighted mean과 95% CI, 표본 SD·중앙값"
+  )
+  t <- comparison_rows(contrasts, g, kind = "continuous")
+  show_table(
+    t[c("outcome", "contrast", "estimate", "lower", "upper", "df", "p", "p_BH", "status")],
+    "원래 단위: 평균 차이와 95% CI. contrast의 앞 그룹에서 뒤 그룹을 뺀 값"
+  )
+}
+```
+
+```{r group-mean-difference-plots, fig.height=7}
+for (g in primary_groups) {
+  q <- comparison_rows(contrasts, g, kind = "continuous")
+  q$plot_label <- if (g == "sex") "Female - Male" else "Gangwon - Other"
+  figure <- ggplot2::ggplot(q, ggplot2::aes(plot_label, estimate)) +
+    ggplot2::geom_hline(yintercept = 0, linetype = 2, colour = "grey60") +
+    ggplot2::geom_errorbar(ggplot2::aes(ymin = lower, ymax = upper), width = .15) +
+    ggplot2::geom_point(colour = "#227c9d", size = 2) +
+    ggplot2::facet_wrap(~outcome, scales = "free_y", ncol = 4) +
+    ggplot2::labs(
+      x = NULL, y = "Mean difference (original units), 95% CI",
+      title = paste("Survey-weighted mean differences by", g),
+      subtitle = "Unadjusted for age, height and other group differences"
+    ) +
+    base_theme +
+    ggplot2::theme(axis.text.x = ggplot2::element_text(angle = 0, hjust = .5, size = 8))
+  print(figure)
+}
+```
+
+## 강원도 여부 비교의 주의점
+
+강원도 표본은 104명이고 조사구는 6개입니다. 따라서 평균 차이가 있어 보이더라도 추정 오차가 클 수 있습니다. 차이가 유의하지 않다는 결과는 두 지역이 같다는 증명이 아닙니다. 강원도 여부는 시멘트공장·광산·산업단지 주변 거주 여부를 뜻하지 않습니다.
+
+## 호흡기 증상·의사진단의 그룹별 비율 차이
+
+아래 평균은 0/1 변수의 평균, 즉 해당 비율입니다. 비율과 차이는 각각 %와 percentage points로 표시합니다. `sparse_binary_no_p`는 어느 그룹에서 해당자 또는 비해당자가 5명 미만이어서 p-value를 제공하지 않았다는 뜻입니다. 이는 차이가 없다는 뜻이 아닙니다.
+
+```{r binary-group-tables, results='asis'}
+for (g in primary_groups) {
+  cat(paste0("<h3>", if (g == "sex") "성별" else "강원도 / 비강원도", "</h3>"))
+  m <- comparison_rows(group_means, g, kind = "binary")
+  m[c("weighted_mean", "SE", "lower", "upper")] <- m[c(
+    "weighted_mean", "SE", "lower",
+    "upper"
+  )] * 100
+  names(m)[names(m) == "weighted_mean"] <- "weighted_percent"
+  show_table(
+    m[c("outcome", "group", "n", "events", "weighted_percent", "lower", "upper")],
+    "증상·진단의 survey-weighted 비율 (%)"
+  )
+  t <- comparison_rows(contrasts, g, kind = "binary")
+  show_table(
+    t[c("outcome", "contrast", "estimate", "lower", "upper", "unit", "p", "p_BH", "status")],
+    "비율 차이: percentage points"
+  )
+}
+```
+
+## 변환 후 보조 비교
+
+원래 단위의 평균 차이를 대체하지 않습니다. 변환한 변수와 선택한 scale을 같이 표시합니다. transformed p-value만으로 결론을 바꾸지 않습니다.
+
+```{r transformed-tests, results='asis'}
+supplementary <- contrasts |>
+  dplyr::filter(.data$group_variable %in% primary_groups, .data$scale != "original")
+if (nrow(supplementary)) {
+  show_table(
+    supplementary[c(
+      "group_variable", "outcome", "scale", "contrast", "estimate", "lower",
+      "upper", "p", "p_BH"
+    )],
+    "변환 후 평균 차이: 표시된 scale의 차이"
+  )
+} else {
+  cat("변환 선택 기준을 만족한 변수가 없어 원래 값만 분석했습니다.")
+}
+```
+
+## 추가 그룹 비교
+
+동·읍면, 현재흡연 여부, 신체활동 여부, 교육수준, 가구소득도 같은 방법으로 계산합니다. 현재 비흡연 그룹에는 과거흡연자와 비흡연자가 함께 포함됩니다. 이들 그룹은 나이·성별·신장 등이 다를 수 있으므로 단순한 그룹 차이를 그 요인의 효과로 해석하지 않습니다.
+
+```{r additional-group-tables, results='asis'}
+for (g in setdiff(group_vars, primary_groups)) {
+  cat(paste0("<details><summary>", g, " 평균·비율·전체 그룹 검정 보기</summary>"))
+  show_table(
+    group_means[
+      group_means$group_variable == g & group_means$scale == "original",
+      c("outcome", "outcome_kind", "group", "n", "weighted_mean", "lower", "upper")
+    ],
+    "binary outcome의 평균·CI는 0~1 비율이며 continuous outcome은 원래 단위",
+    max_rows = 100
+  )
+  show_table(global_tests[global_tests$group_variable == g & global_tests$scale == "original", ],
+    "전체 그룹 평균이 같은지 비교한 Wald test",
+    max_rows = 20
+  )
+  cat("</details>")
+}
+```
+
+# Graph structure 추론 전에 확인할 사항
+
+1. **원측정과 파생변수의 관계**: GOLD, FEV1/FVC, FEV1 %pred는 독립된 측정이 아닙니다. `region`과 `gangwon`도 정의상 연결돼 있습니다. 데이터를 보존한 상태에서 graph의 노드 역할을 정해야 합니다.
+2. **질문 분기와 missing values**: 현재흡연량과 과거흡연 문항은 공통 관측자가 없을 수 있습니다. 0으로 채우거나 공통 관측이 없는 것을 관계 없음으로 판단하지 않습니다.
+3. **그룹 구성과 시간 순서**: 현재흡연자와 비흡연자는 나이·성별·신장이 다를 수 있습니다. 질환 후 금연이나 활동 감소도 가능합니다. 동시점 자료에서 방향을 확정하지 않습니다.
+4. **작은 그룹과 희소 범주**: GOLD3/4와 드문 질환은 여러 변수를 조건으로 넣을 때 더 적은 표본이 남습니다. p-value나 edge의 안정성을 주의해서 봐야 합니다.
+5. **변환의 역할**: 변환은 분포를 살펴보기 위한 보조 자료이며 원래 값을 덮어쓰지 않습니다. graph algorithm이 연속형·범주형·변환값을 어떻게 다루는지 결정한 뒤 입력을 정합니다.
+6. **단순 관계와 조건부 관계**: correlation·평균 차이는 조건부 독립성 검정이 아닙니다. 유의한 평균 차이가 있다고 바로 직접 edge를 두지 않습니다. 유의하지 않은 변수도 자동 제거하지 않습니다.
+7. **서로 다른 관측 표본**: pairwise correlation matrix는 셀마다 사용한 사람이 달라 PSD가 보장되지 않습니다. 이 행렬을 바로 graph algorithm의 covariance matrix로 넘기지 않습니다.
+8. **조사설계와 대상자 선택**: 가중치를 사용한 그룹 비교와 가중치 없는 탐색 그림을 구분합니다. `HE_COPD` 해석값 기준의 선택과 검사 참여 조건이 결과에 미치는 영향도 검토합니다.
+9. **산업시설 주변 노출**: 현재는 응답자 좌표·시군구가 없어 외부 시설 위치와 개인을 연결하지 않았습니다. [외부 자료 조사 메모](../external_geography_sources.md)에 출처와 필요한 정보를 정리했습니다.
+
+현재 문서는 graph structure를 아직 추론하지 않습니다. 아래 측정 관계 목록은 삭제할 변수 목록이 아니라, 해석 전에 확인할 연결입니다.
+
+```{r graph-notes, results='asis'}
+show_table(prepared_data$known_measurement_relationships, "정의상 연결되거나 같은 측정을 공유하는 변수")
+zero_pairs <- assoc[assoc$status == "no_joint_observations", c(
+  "variable1", "variable2",
+  "n_pair", "status"
+)]
+show_table(zero_pairs, "공통 관측자가 없는 변수쌍")
+```
+
+# 코드 구성과 검토 방법
+
+데이터 선택·변환·표 정리는 `dplyr`, 그림에 맞는 long format은 `tidyr`, 같은 계산의 반복은 `purrr`로 정리했습니다. survey design의 subset과 통계 계산에는 survey package의 방식을 그대로 사용합니다.
+
+- `summarize_numeric_groups()`: 분포 요약
+- `summarize_pair()`: 한 변수쌍의 관측 인원과 관계 통계
+- `summarize_survey_group()`: 한 그룹의 평균과 CI
+- `summarize_contrasts()`: 기준 그룹 대비 평균 차이
+- `compare_one()`: 한 결과·그룹 조합의 survey model과 전체 검정
+
+그룹 평균 계산은 treatment coding을 명시하여 다른 R session의 contrast 설정에 따라 뜻이 바뀌지 않게 했습니다. `.lintr`에는 100자 줄 길이와 나머지 기본 규칙을 두었습니다. 전문 검토에서는 분석 대상 선택, survey degrees of freedom, 분포 변환 기준, multiple testing의 family를 우선 확인하는 것이 좋습니다.
+
+```r
+lintr::lint("notebooks/namgil/working/hn19/hn19_exploration.Rmd")
+```
+
+# 결과 저장과 검증
+
+## 저장하는 파일
+
+`results/`에는 다음 **5개 파일**만 남깁니다. 표와 그림 대부분은 HTML 안에서 확인하고, 전체 중간 표는 하나의 RDS 안에 묶습니다.
+
+| 파일 | 내용 |
+|---|---|
+| `hn19_exploration.html` | 설명·표·그림·코드를 함께 볼 수 있는 보고서 |
+| `analysis_data.rds` | 전처리 자료, 원래 선택 값, missing 이유, 변수 설명, graph 탐색용 자료 |
+| `analysis_results.rds` | 분포·변환·관계·그룹 비교 표, 검증 결과, 입력 MD5, sessionInfo |
+| `group_comparisons.csv` | 그룹 평균, 평균 차이, 전체 그룹 검정을 record_type으로 구분한 표 |
+| `variable_dictionary.csv` | 변수 설명·범위·자료형·처리 방법 |
+
+개인별 ID와 자료가 포함될 수 있어 `results/`는 Git에서 제외합니다. 그래프·표 생성 중 사용한 그림 파일은 임시 폴더에 두어 분석 폴더에 남기지 않습니다. 임시 폴더는 R session이 끝날 때 정리됩니다.
+
+```{r validation-and-save, results='asis'}
+# GOLD 경계값, 지역 코드, 원값 보존, 관측 표본 수를 확인합니다.
+aa <- c(.7, .7, .69, .69, .69, .69, .69, .69, NA, 0, 1.1)
+bb <- c(80, 79.99, 80, 79.99, 50, 49.99, 30, 29.99, 80, 80, 80)
+stopifnot(identical(
+  as.character(gold_stage(aa, bb)),
+  c("GOLD0", "PRISm", "GOLD1", "GOLD2", "GOLD2", "GOLD3", "GOLD3", "GOLD4", NA, NA, NA)
+))
+stopifnot(
+  identical(
+    as.character(gangwon_from_region(c("10", "1", NA, "99"))),
+    c("Gangwon", "Non-Gangwon", NA_character_, NA_character_)
+  ),
+  nrow(analysis_sample) == sum(prepared_data$primary_index), identical(
+    analysis_sample$ID,
+    prepared_data$cohort_missing_reasons$ID
+  ),
+  nrow(assoc) == choose(length(exploration_vars), 2),
+  all(assoc$n_pair + assoc$n_missing_either == nrow(analysis_sample))
+)
+for (v in exploration_vars) {
+  stopifnot(identical(
+    is.na(analysis_sample[[v]]),
+    prepared_data$cohort_missing_reasons[[v]] != "observed"
+  ))
+  if (!v %in% c("GOLD_stage", "gangwon")) {
+    raw_values <- prepared_data$raw_selected[[v]][prepared_data$primary_index]
+    original <- suppressWarnings(as.numeric(raw_values))
+    clean <- if (is.factor(analysis_sample[[v]])) {
+      as.numeric(as.character(analysis_sample[[v]]))
+    } else {
+      analysis_sample[[v]]
+    }
+    ok <- !is.na(clean)
+    stopifnot(isTRUE(all.equal(clean[ok], original[ok], check.attributes = FALSE)))
+  }
+}
+# 두 그룹의 선형 mean difference와 그룹별 weighted mean 차이가 같은지 확인합니다.
+for (g in primary_groups) {
+  for (v in c(continuous_outcomes, binary_outcomes)) {
+    m <- comparison_rows(group_means, g) |> dplyr::filter(.data$outcome == v)
+    contrast_record <- comparison_rows(contrasts, g) |> dplyr::filter(.data$outcome == v)
+    multiplier <- if (v %in% binary_outcomes) 100 else 1
+    stopifnot(
+      nrow(m) == 2, nrow(contrast_record) == 1,
+      isTRUE(all.equal((m$weighted_mean[2] - m$weighted_mean[1]) * multiplier,
+        contrast_record$estimate,
+        tolerance = 1e-8
+      ))
+    )
+  }
+}
+# 변환으로 결측 여부가 바뀌지 않는지 확인합니다.
+for (v in continuous_outcomes) {
+  method <- transform_plan$selected_scale[match(v, transform_plan$variable)]
+  stopifnot(identical(is.na(analysis_sample[[v]]), is.na(transform_value(
+    analysis_sample[[v]],
+    method
+  ))))
+}
+verification <- data.frame(check = c(
+  "GOLD boundaries", "gangwon derivation", "no imputation / original values retained",
+  "row and variable counts", "pairwise observed N", "group mean difference identity",
+  "transformation missingness"
+), result = "PASS")
+store_table(verification, "verification.csv")
+show_table(verification, "검증 결과")
+# 노드 자료와 원래 값·설계·metadata를 하나의 객체에 묶습니다.
+analysis_data$graph_data <- list(
+  data = analysis_sample[exploration_vars], ID = analysis_sample$ID,
+  survey_design = analysis_sample[c("psu", "kstrata", "wt_pft")],
+  missing_reasons = prepared_data$cohort_missing_reasons[c("ID", exploration_vars)],
+  known_measurement_relationships = prepared_data$known_measurement_relationships
+)
+# 변환값은 별도 목록이며 원래 graph_data를 덮어쓰지 않습니다.
+analysis_data$supplementary_transformed <- lapply(continuous_outcomes, function(v) {
+  transform_value(analysis_sample[[v]], transform_plan$selected_scale[match(
+    v,
+    transform_plan$variable
+  )])
+})
+names(analysis_data$supplementary_transformed) <- continuous_outcomes
+combined <- dplyr::bind_rows(
+  group_mean = group_means,
+  contrast = contrasts,
+  global_test = global_tests,
+  .id = "record_type"
+)
+analysis_results <- list(
+  tables = as.list(tables), group_means = group_means, contrasts = contrasts,
+  global_tests = global_tests, transform_plan = transform_plan,
+  notices = if (length(notice_store$messages)) {
+    notice_store$messages
+  } else {
+    data.frame(context = character(), message = character())
+  },
+  verification = verification, input_md5 = tools::md5sum(c(raw_path, meta_path)),
+  session = sessionInfo(),
+  settings = list(
+    groups = group_vars, continuous_outcomes = continuous_outcomes,
+    binary_outcomes = binary_outcomes, skew_threshold = skew_threshold,
+    min_skew_improvement = min_skew_improvement, min_pair_n = min_pair_n
+  )
+)
+saveRDS(analysis_data, file.path(results_dir, "analysis_data.rds"))
+saveRDS(analysis_results, file.path(results_dir, "analysis_results.rds"))
+utils::write.csv(combined, file.path(results_dir, "group_comparisons.csv"),
+  row.names = FALSE,
+  na = "", fileEncoding = "UTF-8"
+)
+utils::write.csv(prepared_data$metadata, file.path(results_dir, "variable_dictionary.csv"),
+  row.names = FALSE, na = "", fileEncoding = "UTF-8"
+)
+```
+
+## 실행 중 확인된 주의 메시지
+
+표본설계에 따라 일부 계산에서 한 층에 조사구가 하나만 남는 경우 등이 생길 수 있습니다. 메시지를 숨겨서 없애지 않고 아래와 저장 객체에 기록합니다. `survey.lonely.psu="adjust"`를 사용했으며 분석 후 원래 옵션으로 되돌립니다.
+
+```{r notices, results='asis'}
+if (nrow(analysis_results$notices)) {
+  show_table(unique(analysis_results$notices), "계산 중 확인된 메시지", max_rows = 100)
+} else {
+  cat("추가 주의 메시지가 없습니다.")
+}
+```
+
+## 실행 환경과 참고 자료
+
+분포의 대칭성이 완벽하지 않아도 survey-weighted mean 자체를 다른 통계량으로 바꾸지는 않습니다. 이 문서는 원래 단위의 평균 차이를 먼저 보고, 분포와 작은 조사구 수에 대한 한계를 함께 설명합니다. 변환 후 분석은 그 한계를 살피는 보조 결과입니다.
+
+- [R Markdown HTML 출력](https://pkgs.rstudio.com/rmarkdown/reference/html_document.html)
+- [survey-weighted linear models](https://r-survey.r-forge.r-project.org/pkgdown/docs/reference/svyglm.html)
+- [참고논문](https://journals.plos.org/plosmedicine/article?id=10.1371/journal.pmed.1004444)
+
+```{r session-information}
+sessionInfo()
+```
+
+```{r restore-options, include=FALSE}
+options(old_options)
+```
