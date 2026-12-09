@@ -1,0 +1,107 @@
+---
+title: "MGM-FCImax Usage Example"
+output:
+  html_document:
+    number_sections: true
+    self_contained: true
+knit: (function(inputFile, encoding) { rmarkdown::render(inputFile, encoding = encoding, output_dir = file.path(dirname(inputFile), "results", "example_fcimax"), intermediates_dir = tempdir()) })
+---
+
+[Gregg et al. (2024)](https://doi.org/10.1371/journal.pmed.1004444)의
+**MGM → FCImax** 흐름을 합성 데이터로 실행합니다.
+함수 설명은 [rCausalMGM 공식 문서](https://cran.r-project.org/web/packages/rCausalMGM/refman/rCausalMGM.html)를 참고하세요.
+
+This example runs the **MGM → FCImax** workflow described by Gregg et al. (2024)
+on synthetic data. See the rCausalMGM documentation linked above for function details.
+
+# Installation
+
+R Console에서 한 번 실행합니다.
+
+Run the following once in the R Console.
+
+```{r install, eval=FALSE}
+install.packages(c("rCausalMGM", "rmarkdown", "knitr", "BiocManager"))
+BiocManager::install(c("graph", "Rgraphviz"), ask = FALSE, update = FALSE)
+```
+
+# Data Preparation
+
+연속형·범주형 변수가 섞인 예제 데이터를 만듭니다.
+실제 분석에서는 `dat`을 분석용 data.frame으로 바꾸면 됩니다.
+연속형은 numeric, 범주형은 factor로 지정합니다.
+
+Generate a dataset containing continuous and categorical variables.
+For your own analysis, replace `dat` with your analysis data.frame.
+Use numeric columns for continuous variables and factors for categorical variables.
+
+결측이 있으면 멈춥니다. 자동 삭제나 imputation은 하지 않습니다.
+
+Stop if any values are missing. No automatic row deletion or imputation is performed.
+
+```{r data}
+library(rCausalMGM)
+knitr::opts_chunk$set(fig.width = 8, fig.height = 6)
+
+sim <- simRandomDAG(n = 1000, p = 10, deg = 2, seed = 43)
+dat <- sim$data
+head(dat)
+stopifnot(!anyNA(dat))
+```
+
+# MGM: Estimating the Initial Graph
+
+여러 λ 중 BIC로 선택합니다. 이 선택 방식은 예제 설정이며 논문의 전체 tuning을 재현하지 않습니다.
+
+Select λ using BIC. This is an example setting and does not reproduce the paper's full tuning procedure.
+
+```{r mgm}
+mgm_path <- mgmPath(dat, nLambda = 10L)
+initial_graph <- mgm_path$graph.bic
+print(initial_graph)
+```
+
+# Running FCImax
+
+`orientRule = "maxp"`로 FCImax를 지정합니다.
+`alpha`는 conditional independence test의 threshold이며, 아래의 `0.01`은 예시입니다.
+
+Set `orientRule = "maxp"` to run FCImax.
+`alpha` is the threshold for conditional independence tests; `0.01` is an example value.
+
+```{r fcimax}
+pag <- fciStable(
+  dat,
+  initialGraph = initial_graph,
+  orientRule = "maxp",
+  alpha = 0.01,
+  threads = 1L
+)
+```
+
+MGM 없이 FCImax만 실행하려면 `initialGraph` 인자를 생략합니다.
+
+To run FCImax without MGM, omit the `initialGraph` argument.
+
+# Inspecting and Plotting the Results
+
+`printGraph()`는 연결 목록과 설정을 출력하고, `plot()`은 PAG를 그립니다.
+그래프 시각화에는 위에서 설치한 `graph`와 `Rgraphviz`가 필요합니다.
+
+`printGraph()` displays the edges and settings, and `plot()` draws the PAG.
+Plotting requires the `graph` and `Rgraphviz` packages installed above.
+
+```{r results}
+printGraph(pag)
+plot(pag)
+```
+
+PAG에서 `o`는 방향이 확정되지 않았다는 뜻입니다. 연결을 곧바로 직접적인 인과효과로 해석하지 않습니다.
+실제 KNHANES 적용 시에는 결측 처리와 survey design을 별도로 검토해야 합니다.
+
+In a PAG, `o` indicates an unresolved endpoint. An edge does not by itself establish a direct causal effect.
+Before applying this to KNHANES, review missing-data handling and the survey design separately.
+
+RStudio에서 **Knit**하면 그래프가 포함된 HTML은 `results/example_fcimax/`에 저장됩니다.
+
+Click **Knit** in RStudio to save the HTML report, including the graph, under `results/example_fcimax/`.
